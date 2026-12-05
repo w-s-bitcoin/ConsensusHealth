@@ -122,17 +122,18 @@ button:focus-visible {
   gap: 0 !important;
 }
 
-.appHeader__center > .galaxyHeaderNav,
-.appHeader__center > .selectedUserCard {
+.appHeader__center > .galaxyHeaderNav {
   pointer-events: auto;
 }
 
 .selectedUserCard {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 45;
+  /* Reserve real space above the canvas so avatars cannot hide behind the card. */
+  flex-shrink: 0;
+  align-self: center;
+  margin: 8px 12px;
+  box-sizing: border-box;
+  max-height: 38vh;
+  overflow: auto;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -317,11 +318,6 @@ button:focus-visible {
     flex-wrap: nowrap;
     gap: 0 !important;
     pointer-events: none;
-  }
-
-  .selectedUserCard {
-    position: absolute;
-    top: calc(100% + 6px);
   }
 
   .appHeader__controls {

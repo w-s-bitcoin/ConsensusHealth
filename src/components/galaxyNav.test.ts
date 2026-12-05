@@ -44,6 +44,15 @@ test("selected avatar card has no close X button and can show full explanation",
   assert.match(cssSrc, /selectedUserCard__explanationText/);
 });
 
+test("selected avatar card reserves layout space instead of overlaying the canvas", () => {
+  const cssSrc = fs.readFileSync(path.join(here, "..", "index.css"), "utf8");
+  const cardRule = cssSrc.match(/\.selectedUserCard\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(cardRule, /flex-shrink:\s*0/);
+  assert.match(cardRule, /max-height:\s*38vh/);
+  assert.match(cardRule, /overflow:\s*auto/);
+  assert.doesNotMatch(cssSrc, /\.selectedUserCard\s*\{[^}]*position:\s*absolute/);
+});
+
 test("mobile header stacks brand, galaxy title, and search without absolute overlap", () => {
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(here, "..", "index.css"), "utf8");

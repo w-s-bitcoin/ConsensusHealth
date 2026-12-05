@@ -6932,64 +6932,6 @@ export default function App() {
               />
             </Suspense>
           ) : null}
-          {!showOverview && !showNameTheFork && selectedHandle ? (
-            <div
-              className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
-              role="status"
-              aria-live="polite"
-            >
-              <div className="selectedUserCard__identity">
-                <img
-                  src={selectedHeaderAvatarSrc}
-                  alt=""
-                  loading="eager"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const fallback = missingAvatarSrcUrl();
-                    if (canonicalAvatarSrc(e.currentTarget.src) !== fallback) e.currentTarget.src = fallback;
-                  }}
-                  className="selectedUserCard__avatar"
-                />
-                <div className="selectedUserCard__meta">
-                  <a
-                    href={`https://x.com/${encodeURIComponent(selectedHandle)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="selectedUserCard__handle"
-                    title="Open profile on X"
-                  >
-                    @{selectedHandle}
-                  </a>
-                  <span
-                    className="selectedUserCard__stance"
-                    style={{
-                      color: stanceHeaderColor(selectedHeaderStance, activeProposal),
-                      textTransform: activeProposal?.bipNumber == null ? "none" : undefined,
-                    }}
-                  >
-                    {stanceLabel(activeProposal, selectedHeaderStance) || selectedHeaderStance || "unlabeled"}
-                  </span>
-                </div>
-              </div>
-              {selectedHeaderExplanation ? (
-                <div className="selectedUserCard__explanation">
-                  <div className="selectedUserCard__explanationLabel">Stance explanation</div>
-                  <div className="selectedUserCard__explanationText">
-                    {String(selectedHeaderExplanation.tweet_text || "")}
-                  </div>
-                  <a
-                    className="selectedUserCard__explanationLink"
-                    href={selectedHeaderExplanation.canonical_url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    View post on X
-                  </a>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
         </div>
         <div className="appHeader__controls" style={styles.controls}>
           <div style={styles.accountBar}>
@@ -7321,6 +7263,65 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {!showOverview && !showNameTheFork && selectedHandle ? (
+        <div
+          className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="selectedUserCard__identity">
+            <img
+              src={selectedHeaderAvatarSrc}
+              alt=""
+              loading="eager"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const fallback = missingAvatarSrcUrl();
+                if (canonicalAvatarSrc(e.currentTarget.src) !== fallback) e.currentTarget.src = fallback;
+              }}
+              className="selectedUserCard__avatar"
+            />
+            <div className="selectedUserCard__meta">
+              <a
+                href={`https://x.com/${encodeURIComponent(selectedHandle)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="selectedUserCard__handle"
+                title="Open profile on X"
+              >
+                @{selectedHandle}
+              </a>
+              <span
+                className="selectedUserCard__stance"
+                style={{
+                  color: stanceHeaderColor(selectedHeaderStance, activeProposal),
+                  textTransform: activeProposal?.bipNumber == null ? "none" : undefined,
+                }}
+              >
+                {stanceLabel(activeProposal, selectedHeaderStance) || selectedHeaderStance || "unlabeled"}
+              </span>
+            </div>
+          </div>
+          {selectedHeaderExplanation ? (
+            <div className="selectedUserCard__explanation">
+              <div className="selectedUserCard__explanationLabel">Stance explanation</div>
+              <div className="selectedUserCard__explanationText">
+                {String(selectedHeaderExplanation.tweet_text || "")}
+              </div>
+              <a
+                className="selectedUserCard__explanationLink"
+                href={selectedHeaderExplanation.canonical_url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                View post on X
+              </a>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <div style={styles.main}>
         <div
