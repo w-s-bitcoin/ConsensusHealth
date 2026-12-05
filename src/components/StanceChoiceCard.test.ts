@@ -148,7 +148,9 @@ test("hover and selected card render plain-text explanation surfaces", () => {
 test("selected-user card keeps the compact left-aligned identity layout", () => {
   assert.match(cssSrc, /(?:^|\n)\.selectedUserCard\s*\{[^}]*display:\s*inline-flex/m);
   assert.doesNotMatch(cssSrc, /(?:^|\n)\.selectedUserCard\s*\{[^}]*flex-direction:\s*column/m);
-  assert.match(cssSrc, /(?:^|\n)\.selectedUserCard--withExplanation\s*\{[^}]*align-items:\s*stretch/m);
+  assert.match(cssSrc, /(?:^|\n)\.selectedUserCard__explanation\s*\{[^}]*left:\s*calc\(100% \+ 10px\)/m);
+  assert.match(cssSrc, /(?:^|\n)\.selectedUserCard--withExplanation\s*\{[^}]*align-items:\s*start/m);
+  assert.match(cssSrc, /@media \(max-width: 700px\)[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/);
   assert.match(cssSrc, /(?:^|\n)\.selectedUserCard__identity\s*\{[^}]*display:\s*inline-flex/m);
   assert.match(cssSrc, /(?:^|\n)\.selectedUserCard__avatar\s*\{[^}]*width:\s*34px[^}]*height:\s*34px/m);
 });

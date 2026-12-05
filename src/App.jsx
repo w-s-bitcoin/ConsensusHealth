@@ -19,6 +19,7 @@ import {
 } from "./utils/perfDebug";
 import { isChromium, isFirefox } from "./utils/browser";
 import { clearCanvasBitmap } from "./utils/canvasClear";
+import { drawExplanationBadge } from "./utils/explanationBadge";
 import { resolveCanvasDpr, syncWrapperCanvas } from "./utils/canvasDpr";
 import { createGraphIdleScheduler } from "./utils/graphIdleScheduler";
 import { parseDebugGlowParams, resolveGlowProfile, scaleRgbaAlpha } from "./utils/glowRendering";
@@ -4083,9 +4084,12 @@ export default function App() {
   }, [w, h, headerHeightPx]);
 
   useEffect(() => {
+    // Explanation badges are paint-only; account metadata changes must not
+    // rebuild the layout, but must discard a cached pre-edit bitmap.
+    invalidatePanLayer();
     draw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedHandle]);
+  }, [selectedHandle, accountByHandle]);
 
   useEffect(() => {
     const intro = newStancesIntroRef.current;
@@ -4843,6 +4847,12 @@ export default function App() {
     return fallback ? canonicalAvatarSrc(fallback) : missingSrc;
   }
 
+  function resolveDrawExplanation(n) {
+    // Read current presentation data, not the snapshot captured by the layout.
+    const account = accountByHandleRef.current.get(normalizeHandle(n.handle));
+    return publicExplanationForStance(account?.stance_explanation, getNodeStance(n, labelsRef.current));
+  }
+
   function resolveIntroAvatarUrl(item) {
     const baseNoSlash = getBase().replace(/\/$/, "");
     const missingSrc = canonicalAvatarSrc(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
@@ -5526,6 +5536,7 @@ export default function App() {
         ctx.rect(drawX, drawY, drawSide, drawSide);
       }
       ctx.stroke();
+      drawExplanationBadge(ctx, resolveDrawExplanation(n), drawX, drawY, drawSide, scale);
     }
     ctx.restore();
   }
@@ -5975,6 +5986,10 @@ export default function App() {
         ctx.rect(drawX, drawY, drawSide, drawSide);
       }
       ctx.stroke();
+      ctx.save();
+      ctx.globalAlpha *= alpha;
+      drawExplanationBadge(ctx, resolveDrawExplanation(n), drawX, drawY, drawSide, scale);
+      ctx.restore();
       ctx.restore();
     };
 
@@ -6161,6 +6176,7 @@ export default function App() {
           ctx.rect(drawX, drawY, sidePx, sidePx);
         }
         ctx.stroke();
+        drawExplanationBadge(ctx, resolveDrawExplanation(nin), drawX, drawY, sidePx);
       }
     }
 

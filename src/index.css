@@ -138,6 +138,10 @@ button:focus-visible {
   gap: 10px;
   min-width: 190px;
   max-width: min(320px, calc(100vw - 24px));
+}
+
+.selectedUserCard__identity,
+.selectedUserCard__explanation {
   padding: 8px 10px 8px 8px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -148,13 +152,10 @@ button:focus-visible {
 }
 
 .selectedUserCard--withExplanation {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  width: min(420px, calc(100vw - 24px));
-  max-width: min(420px, calc(100vw - 24px));
-  padding: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  width: min(240px, calc(100vw - 24px));
 }
 
 .selectedUserCard__identity {
@@ -162,6 +163,8 @@ button:focus-visible {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  box-sizing: border-box;
+  width: 100%;
 }
 
 .selectedUserCard__avatar {
@@ -205,11 +208,35 @@ button:focus-visible {
 }
 
 .selectedUserCard__explanation {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 10px);
+  box-sizing: border-box;
+  width: min(360px, calc(50vw - 144px));
   display: grid;
   gap: 6px;
   min-width: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 8px;
+  padding: 10px 12px;
+}
+
+@media (max-width: 700px) {
+  .selectedUserCard--withExplanation {
+    grid-template-columns: minmax(0, 1fr);
+    width: min(420px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+  }
+
+  .selectedUserCard__explanation {
+    position: static;
+    width: 100%;
+  }
+
+  .selectedUserCard--withExplanation .selectedUserCard__identity {
+    justify-self: center;
+    width: max-content;
+    min-width: 190px;
+    max-width: min(240px, 100%);
+  }
 }
 
 .selectedUserCard__explanationLabel {
