@@ -4,7 +4,7 @@ export function selectionEase(progress: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Keep size-aware timing, shortened 20% for snappier growth and shrink. */
+/** Keep size-aware timing; another 10% quicker for both growth and shrink. */
 export function selectionDuration(baseMs: number, sizeChangePx: number): number {
-  return Math.min(560, baseMs + Math.max(0, sizeChangePx) * 1.6) * 0.8;
+  return Math.min(560, baseMs + Math.max(0, sizeChangePx) * 1.6) * 0.8 * 0.9;
 }

@@ -1930,6 +1930,15 @@ export default function App() {
     return membershipSignatureFromKeys(keys);
   }, [visibleAccounts]);
 
+  // Membership-filter identity (Options filters). A change of this signature means
+  // the visitor asked for a different group, so stale pan/zoom must not carry over.
+  const membershipFilterSignature = `${plebsMode ? 1 : 0}|${influencersMode ? 1 : 0}|${seedOnlyMode ? 1 : 0}|${
+    selfReportedMode ? 1 : 0
+  }|${joinDateFilterActive ? `${joinDateCommittedMin}-${joinDateCommittedMax}` : "off"}`;
+  const membershipFilterSignatureRef = useRef(membershipFilterSignature);
+  membershipFilterSignatureRef.current = membershipFilterSignature;
+  const appliedFilterSignatureRef = useRef(null);
+
   // A filtered subset is active; dataset-wide change stats don't match it.
   const followerFilterActive =
     plebsMode || influencersMode || joinDateFilterActive || seedOnlyMode || selfReportedMode;
@@ -3579,6 +3588,7 @@ export default function App() {
       }
       nodesRef.current = [];
       prevFilterMembershipKeyRef.current = visibleMembershipKey;
+      onNodeRosterRebuilt();
       scheduleDraw();
       return;
     }
@@ -3683,6 +3693,7 @@ export default function App() {
     }
 
     nodesRef.current = nodes;
+    onNodeRosterRebuilt();
     hoverDrawHandleRef.current = null;
 
     if (useInfluenceLayout && !equalAvatarSizeEnabled) {
@@ -4721,6 +4732,22 @@ export default function App() {
   function invalidatePanLayer() {
     panLayerRef.current.valid = false;
     worldLayerVersionRef.current += 1;
+  }
+
+  /**
+   * The node array was rebuilt (filter roster, data, resize, layout mode). Never
+   * draw it with the previous roster's frozen fit or pan bitmap. If the visitor
+   * changed a membership filter, also drop stale user pan/zoom so the new group
+   * is centred and fitted. Ordinary clicks/hover never rebuild nodes, so they
+   * never reach this.
+   */
+  function onNodeRosterRebuilt() {
+    frozenFitRef.current = null;
+    invalidatePanLayer();
+    const sig = membershipFilterSignatureRef.current;
+    const applied = appliedFilterSignatureRef.current;
+    if (applied !== null && applied !== sig) camRef.current = defaultUserCamera();
+    appliedFilterSignatureRef.current = sig;
   }
 
   /** Coalesce avatar load/error paints: mark dirty, redraw at most once per frame. */
