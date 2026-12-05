@@ -3,7 +3,12 @@
  * theme_key from the API/DB must match a key here — never apply raw CSS from the database.
  */
 
-export type ProposalThemeKey = "nebula-red" | "nebula-cyan" | "nebula-violet" | "nebula-yellow";
+export type ProposalThemeKey =
+  | "nebula-red"
+  | "nebula-cyan"
+  | "nebula-violet"
+  | "nebula-yellow"
+  | "nebula-blue";
 
 export type ProposalVisualTheme = {
   accent: string;
@@ -46,6 +51,14 @@ export const PROPOSAL_THEMES: Record<ProposalThemeKey, ProposalVisualTheme> = {
     nebulaTo: "rgba(15, 23, 42, 0.55)",
     starTint: "rgba(254, 243, 199, 0.58)",
     distantGlow: "rgba(202, 168, 68, 0.45)",
+  },
+  "nebula-blue": {
+    accent: "#60a5fa",
+    accentSoft: "rgba(96, 165, 250, 0.18)",
+    nebulaFrom: "rgba(30, 64, 175, 0.15)",
+    nebulaTo: "rgba(15, 23, 42, 0.55)",
+    starTint: "rgba(191, 219, 254, 0.55)",
+    distantGlow: "rgba(96, 165, 250, 0.45)",
   },
 };
 

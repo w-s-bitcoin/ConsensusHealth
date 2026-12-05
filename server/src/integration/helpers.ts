@@ -198,7 +198,7 @@ export async function ensureAccountDeletionSchema(pool: Pool): Promise<void> {
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY,
       slug TEXT NOT NULL UNIQUE,
-      bip_number INTEGER NOT NULL UNIQUE,
+      bip_number INTEGER UNIQUE,
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       display_order INTEGER NOT NULL DEFAULT 0,
@@ -206,6 +206,8 @@ export async function ensureAccountDeletionSchema(pool: Pool): Promise<void> {
       status TEXT NOT NULL DEFAULT 'ongoing'
     );
   `);
+  // Mirrors production: non-BIP topics have no BIP number.
+  await pool.query(`ALTER TABLE proposals ALTER COLUMN bip_number DROP NOT NULL`);
   await pool.query(`
     ALTER TABLE proposals ADD COLUMN IF NOT EXISTS admin_only BOOLEAN NOT NULL DEFAULT FALSE
   `);
@@ -213,7 +215,8 @@ export async function ensureAccountDeletionSchema(pool: Pool): Promise<void> {
     INSERT INTO proposals (id, slug, bip_number, name, status, enabled, admin_only)
     VALUES
       ('bip110', 'bip-110', 110, 'BIP-110', 'final', TRUE, FALSE),
-      ('bip54', 'bip-54', 54, 'BIP-54', 'ongoing', TRUE, FALSE)
+      ('bip54', 'bip-54', 54, 'BIP-54', 'ongoing', TRUE, FALSE),
+      ('quantum-freeze', 'quantum-freeze', NULL, 'Coin freeze', 'ongoing', TRUE, FALSE)
     ON CONFLICT (id) DO UPDATE SET
       status = EXCLUDED.status,
       enabled = EXCLUDED.enabled,

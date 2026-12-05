@@ -46,7 +46,7 @@ The server will:
 
 - serve API routes (`/api/*`, `/auth/*`, `/dev/*`)
 - serve static frontend files from `dist/`
-- return `dist/index.html` for non-API SPA routes (including `/privacy`, `/terms`, `/how-it-works`, `/bip/*`)
+- return `dist/index.html` for non-API SPA routes (including `/`, `/overview`, `/topic/*`, `/privacy`, `/terms`, `/how-it-works`, `/bip/*`)
 
 Health:
 

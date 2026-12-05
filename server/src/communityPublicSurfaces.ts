@@ -19,6 +19,7 @@ import {
   loadPrivacySuppressionKeys,
 } from "./privacySuppressions.js";
 import {
+  BIP110_COMPAT_PROPOSAL_ID,
   DEFAULT_PROPOSAL_ID,
   getProposalById,
   isFinalProposalStatus,
@@ -310,7 +311,8 @@ export async function loadMergedCommunityUsersWithStance(
   const privacyKeys = await loadPrivacySuppressionKeys(pool);
   const removed = await loadRemovedCommunityUserKeys(pool);
 
-  if (proposalId !== DEFAULT_PROPOSAL_ID) {
+  // Only BIP110 unions the curated seed; every other galaxy/topic starts empty.
+  if (proposalId !== BIP110_COMPAT_PROPOSAL_ID) {
     return filterOutRemovedCommunityUsers(withExplanations, removed);
   }
 
@@ -548,7 +550,7 @@ export function createPrivacyPublicSurfacesRouter(deps: PrivacyPublicSurfacesDep
         return;
       }
       const withStance = await loadMerged(access.proposalId);
-      if (access.proposalId === DEFAULT_PROPOSAL_ID) {
+      if (access.proposalId === BIP110_COMPAT_PROPOSAL_ID) {
         res.json(withStance);
         return;
       }

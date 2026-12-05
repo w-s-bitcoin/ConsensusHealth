@@ -1,6 +1,11 @@
 import { useId, useState } from "react";
-import { STANCE_COLORS, STANCE_LABELS } from "../utils/stanceColors";
+import {
+  getProposalPresentation,
+  stanceColors,
+  stanceLabels,
+} from "../config/proposalPresentation";
 import { looksLikeStanceExplanationUrl } from "../utils/stanceExplanationUrl";
+import { ProposalContextDetails } from "./ProposalContextDetails";
 
 const CHOICES = [
   { ui: "against", api: "against", className: "stanceChoiceCard__btn--against" },
@@ -25,8 +30,10 @@ export function StanceChoiceCard({
   onSave,
   onRemoveExplanation,
   onDismiss,
-  proposalLabel = "BIP-110",
+  proposalLabel = "proposal",
   proposalGithubUrl = null,
+  /** Active catalog proposal; drives stance wording, colours and topic context. */
+  proposal = null,
   /** Structured active-proposal info from the catalog (choose + change modes). */
   proposalAbout = null,
   /** Optional one-line privacy/terms notice (first vote). */
@@ -41,6 +48,10 @@ export function StanceChoiceCard({
 
   if (!open) return null;
 
+  const presentation = getProposalPresentation(proposal);
+  const isTopic = presentation.kind === "topic";
+  const choiceLabels = stanceLabels(proposal);
+  const choiceColors = stanceColors(proposal, "base");
   const aboutTitle = String(proposalAbout?.title || proposalLabel || "proposal").trim();
   const aboutDescription = String(proposalAbout?.description || "").trim();
   const aboutStatusLabel = String(proposalAbout?.statusLabel || "").trim();
@@ -55,9 +66,11 @@ export function StanceChoiceCard({
       : "Choose your stance";
   const subtitle = stanceFrozen
     ? `${aboutTitle} positions are locked. You can still manage a verified X explanation.`
-    : mode === "change"
-      ? `Pick a new position on ${aboutTitle}.`
-      : `Welcome. Where do you stand on ${aboutTitle}?`;
+    : isTopic && presentation.question
+      ? presentation.question
+      : mode === "change"
+        ? `Pick a new position on ${aboutTitle}.`
+        : `Welcome. Where do you stand on ${aboutTitle}?`;
   const canDismiss = typeof onDismiss === "function";
   const hasExisting = Boolean(existingExplanation?.canonical_url);
   const stanceChanged =
@@ -98,7 +111,12 @@ export function StanceChoiceCard({
   async function handleSave(e) {
     e?.preventDefault?.();
     if (anyBusy || !validateBeforeSave()) return;
-    const choice = CHOICES.find((c) => c.ui === draftStance) || CHOICES[1];
+    // Never default a missing choice to the middle answer: no stance is saved without an explicit pick.
+    const choice = CHOICES.find((c) => c.ui === draftStance);
+    if (!choice) {
+      setLocalError("Select a position first.");
+      return;
+    }
     await onSave?.({
       uiStance: choice.ui,
       apiStance: choice.api,
@@ -142,7 +160,14 @@ export function StanceChoiceCard({
         ) : null}
 
         <div className="stanceChoiceCard__scrollBody">
-          {(aboutDescription || aboutStatusDetail || githubHref) ? (
+          {isTopic ? (
+            <ProposalContextDetails
+              presentation={presentation}
+              idPrefix={`${formId}-context`}
+              className="stanceChoiceCard__about"
+            />
+          ) : null}
+          {!isTopic && (aboutDescription || aboutStatusDetail || githubHref) ? (
             <section
               className="stanceChoiceCard__about"
               aria-labelledby={`${formId}-about-heading`}
@@ -173,7 +198,11 @@ export function StanceChoiceCard({
             </section>
           ) : null}
 
-        <div className="stanceChoiceCard__actions" role="group" aria-label="Stance options">
+        <div
+          className="stanceChoiceCard__actions"
+          role="group"
+          aria-label={isTopic ? "Answer options" : "Stance options"}
+        >
           {CHOICES.map((choice) => {
             const selected = draftStance === choice.ui;
             return (
@@ -181,7 +210,8 @@ export function StanceChoiceCard({
                 key={choice.ui}
                 type="button"
                 className={`stanceChoiceCard__btn ${choice.className}${selected ? " is-current" : ""}`}
-                style={{ color: STANCE_COLORS[choice.ui] }}
+                style={{ color: choiceColors[choice.ui], borderColor: selected && isTopic ? choiceColors[choice.ui] : undefined }}
+                data-stance={choice.ui}
                 disabled={anyBusy || stanceFrozen}
                 aria-pressed={selected}
                 onClick={() => {
@@ -191,7 +221,7 @@ export function StanceChoiceCard({
                   if (!hasExisting) setExplanationDecision("");
                 }}
               >
-                {STANCE_LABELS[choice.ui]}
+                {choiceLabels[choice.ui]}
               </button>
             );
           })}

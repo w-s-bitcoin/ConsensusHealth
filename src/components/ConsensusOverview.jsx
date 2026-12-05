@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchConsensusOverview } from "../api/consensusOverview";
 import { isFinalProposal, isOngoingProposal } from "../config/proposals";
-import { STANCE_COLORS, STANCE_LABELS } from "../utils/stanceColors";
+import { stanceColors, stanceShortLabels } from "../config/proposalPresentation";
 import {
   listOverviewCompletedProposals,
   listOverviewOngoingProposals,
@@ -17,7 +17,7 @@ function hashSeed(text) {
 }
 
 /** Tiny stance-weighted star field for a mini-galaxy preview. */
-function stanceStars(stats, seedKey) {
+function stanceStars(stats, seedKey, proposal) {
   const against = Math.max(0, stats?.counts?.against || 0);
   const neutral = Math.max(0, stats?.counts?.neutral || 0);
   const approve = Math.max(0, stats?.counts?.approve || 0);
@@ -25,11 +25,10 @@ function stanceStars(stats, seedKey) {
   const seed = hashSeed(seedKey);
   const count = 18;
   const stanceKeys = buildStanceStarKeys({ against, neutral, approve }, count);
+  const starColors = stanceColors(proposal, "overviewStar");
   const colors = total <= 0
     ? Array(count).fill("rgba(226,232,240,0.35)")
-    : stanceKeys.map((key) =>
-        key === "neutral" ? "rgba(226,232,240,0.72)" : STANCE_COLORS[key]
-      );
+    : stanceKeys.map((key) => starColors[key]);
   return colors.map((color, index) => {
     const angle = index * 2.399963 + seed * 0.017;
     const radius = 10 + Math.sqrt((index + 1) / count) * 36;
@@ -50,7 +49,7 @@ function formatCount(n) {
 
 function MiniGalaxyVisual({ proposal, stats, dimmed = false }) {
   const theme = proposal.visualTheme;
-  const stars = useMemo(() => stanceStars(stats, proposal.id), [stats, proposal.id]);
+  const stars = useMemo(() => stanceStars(stats, proposal.id, proposal), [stats, proposal]);
   return (
     <span
       className={`consensusOverviewCard__galaxy${dimmed ? " is-dimmed" : ""}`}
@@ -81,7 +80,7 @@ function MiniGalaxyVisual({ proposal, stats, dimmed = false }) {
   );
 }
 
-function StanceBreakdown({ stats }) {
+function StanceBreakdown({ stats, proposal }) {
   const status = stats?.status || "loading";
   if (status === "loading") {
     return <div className="consensusOverviewCard__breakdown is-skeleton" aria-hidden="true" />;
@@ -94,6 +93,8 @@ function StanceBreakdown({ stats }) {
     );
   }
   const counts = stats?.counts || { against: 0, neutral: 0, approve: 0 };
+  const swatches = stanceColors(proposal, "overviewSwatch");
+  const labels = stanceShortLabels(proposal);
   return (
     <ul className="consensusOverviewCard__breakdown">
       {["against", "neutral", "approve"].map((key) => (
@@ -101,11 +102,11 @@ function StanceBreakdown({ stats }) {
           <span
             className="consensusOverviewCard__stanceSwatch"
             style={{
-              background: key === "neutral" ? "rgba(226,232,240,0.85)" : STANCE_COLORS[key],
+              background: swatches[key],
             }}
             aria-hidden="true"
           />
-          <span className="consensusOverviewCard__stanceLabel">{STANCE_LABELS[key]}</span>
+          <span className="consensusOverviewCard__stanceLabel">{labels[key]}</span>
           <span className="consensusOverviewCard__stanceCount">{formatCount(counts[key])}</span>
         </li>
       ))}
@@ -136,6 +137,7 @@ function OverviewCard({
     authenticated,
     completed,
     rawStance: readMeProposalStance(proposalStances, proposal.id),
+    proposal,
   });
   const ariaName = [
     completed
@@ -190,7 +192,7 @@ function OverviewCard({
             </>
           )}
         </span>
-        {!completed ? <StanceBreakdown stats={stats} /> : null}
+        {!completed ? <StanceBreakdown stats={stats} proposal={proposal} /> : null}
         {personal.text ? (
           <span
             className={`consensusOverviewCard__yourStance${

@@ -12,9 +12,13 @@ const appSrc = readFileSync(join(root, "src", "App.jsx"), "utf8");
 const cssSrc = readFileSync(join(root, "src", "index.css"), "utf8");
 const serverSrc = readFileSync(join(root, "server", "src", "index.ts"), "utf8");
 
-test("stance choice card buttons use STANCE_COLORS for text", () => {
-  assert.match(cardSrc, /style=\{\{ color: STANCE_COLORS\[choice\.ui\] \}\}/);
-  assert.match(cardSrc, /Against|STANCE_LABELS/);
+test("stance choice card buttons take text colour and labels from the proposal presentation", () => {
+  assert.match(cardSrc, /const choiceColors = stanceColors\(proposal, "base"\)/);
+  assert.match(cardSrc, /color: choiceColors\[choice\.ui\]/);
+  assert.match(cardSrc, /\{choiceLabels\[choice\.ui\]\}/);
+  // A missing draft is never saved as the middle answer.
+  assert.doesNotMatch(cardSrc, /\|\| CHOICES\[1\]/);
+  assert.match(appSrc, /proposal=\{activeProposal\}/);
 });
 
 test("card visual tone reuses new-stances-like glass panel classes", () => {

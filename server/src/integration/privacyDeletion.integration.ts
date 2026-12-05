@@ -266,8 +266,12 @@ test("integration: legacy privacy deletion also cleans Name the Fork vote + prop
     await ensureAccountDeletionSchema(iso.pool);
     await ensurePrivacySuppressionsTable(iso.pool);
     // Fixture already applied Name the Fork schema; second call must stay idempotent.
-    const { ensureNameTheForkSchema, castNameTheForkVote, submitCustomNameTheForkCandidate } =
-      await import("../nameTheFork.js");
+    const {
+      ensureNameTheForkSchema,
+      castNameTheForkVote,
+      submitCustomNameTheForkCandidate,
+      approveNameTheForkCandidate,
+    } = await import("../nameTheFork.js");
     await ensureNameTheForkSchema(iso.pool);
 
     const proposer = uniqueTestId("ntf_prop");
@@ -284,6 +288,17 @@ test("integration: legacy privacy deletion also cleans Name the Fork vote + prop
     });
     assert.equal(created.ok, true);
     if (!created.ok) return;
+
+    // Custom submissions start pending (moderation v2); only approved candidates
+    // accept votes. Approve through the existing admin lifecycle before voting.
+    const admin = uniqueTestId("ntf_admin");
+    await seedUser(iso.pool, { x_user_id: admin, handle: "zndtoshi" });
+    const approved = await approveNameTheForkCandidate(iso.pool, {
+      candidateId: created.candidate_id,
+      adminXUserId: admin,
+      adminHandle: "zndtoshi",
+    });
+    assert.equal(approved.ok, true);
 
     const voted = await castNameTheForkVote(iso.pool, {
       xUserId: voter,

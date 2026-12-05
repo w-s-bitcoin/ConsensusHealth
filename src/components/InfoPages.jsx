@@ -16,7 +16,7 @@ function PrivacyBody({ contactLine, sessionTtlDays, backupRetentionDays }) {
   return (
     <>
       <p>
-        Consensus Health helps you see where public Bitcoin voices stand on specific BIPs. This page
+        Consensus Health helps you see where public Bitcoin voices stand on specific proposals and open questions. This page
         explains what we store and how it is used — in plain language, not legalese.
       </p>
       <h3>What we store when you sign in with X</h3>
@@ -37,7 +37,7 @@ function PrivacyBody({ contactLine, sessionTtlDays, backupRetentionDays }) {
       </p>
       <h3>Public stances and explanations</h3>
       <p>
-        Positions you save on a proposal are shown on the public galaxy for that BIP. Optional
+        Positions you save on a proposal or question are shown on its public galaxy. Optional
         explanations are links to your own X posts; we may store the URL and a short verified
         snippet so others can read why you stand where you do.
       </p>
@@ -107,8 +107,8 @@ function HowItWorksBody() {
   return (
     <>
       <p>
-        Each BIP has its own galaxy. Avatars are people with a recorded position; colors show
-        against, neutral, or approve.
+        Each proposal or open question has its own galaxy. Avatars are people with a recorded
+        position; colors show the three answers (for BIPs: against, neutral, approve).
       </p>
       <h3>Avatar size</h3>
       <p>
@@ -117,8 +117,10 @@ function HowItWorksBody() {
       </p>
       <h3>Stance colors</h3>
       <p>
-        Against, neutral, and approve use distinct colors across the map, lists, and stance picker
-        so clusters stay readable at a glance.
+        The three answers use distinct colors across the map, lists, and stance picker so clusters
+        stay readable at a glance: red, a neutral middle, and green. Each answer is also labelled
+        in words. Wording varies by topic — for example, an open question may use No / Don’t know /
+        Yes instead of Against / Neutral / Approve.
       </p>
       <h3>Curated and self-reported</h3>
       <p>
@@ -127,7 +129,8 @@ function HowItWorksBody() {
       </p>
       <h3>Proposal-specific voting</h3>
       <p>
-        Your stance is stored per BIP. Changing position on one proposal does not rewrite another.
+        Your stance is stored per proposal or question. Changing position on one does not rewrite
+        another.
         Final snapshots lock positions but may still allow managing an explanation link.
       </p>
       <h3>Statistics</h3>
@@ -137,8 +140,8 @@ function HowItWorksBody() {
       </p>
       <h3>Distant galaxies</h3>
       <p>
-        Use the header dropdown (and distant-galaxy previews when available) to travel between BIP
-        galaxies without losing the overall map metaphor.
+        Use the header dropdown (and distant-galaxy previews when available) to travel between
+        galaxies without losing the overall map metaphor. “All proposals” opens the overview.
       </p>
     </>
   );

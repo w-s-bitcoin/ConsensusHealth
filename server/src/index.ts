@@ -20,6 +20,7 @@ import {
   type StanceValue,
 } from "./stanceHistory.js";
 import {
+  BIP110_COMPAT_PROPOSAL_ID,
   DEFAULT_PROPOSAL_ID,
   ensureProposalSchema,
   getProposalById,
@@ -30,6 +31,13 @@ import {
   type ProposalId,
 } from "./proposals.js";
 import { buildStanceCsvExport } from "./stanceCsvExport.js";
+import {
+  LOGIN_ATTEMPT_COOKIE,
+  LOGIN_RETURN_MARKER_COOKIE,
+  LOGIN_RETURN_MARKER_MAX_AGE_MS,
+  loginAttemptToRemember,
+  parseLoginAttemptId,
+} from "./loginReturnMarker.js";
 import {
   createEnsureLocalAvatar,
   createNodeAvatarDeps,
@@ -278,13 +286,31 @@ app.get("/auth/popup-complete.js", (_req, res) => {
  * Terminate the OAuth callback: for popup logins return the self-closing page;
  * otherwise preserve the original redirect (success) / JSON error behavior.
  */
-function finishAuthResult(req: Request, res: Response, ok: boolean, isPopup: boolean): void {
+function finishAuthResult(
+  req: Request,
+  res: Response,
+  ok: boolean,
+  isPopup: boolean,
+  loginAttemptId: string | null = null
+): void {
   if (isPopup) {
     res.setHeader("Cache-Control", "no-store");
     res.status(200).type("html").send(renderAuthPopupPage(ok ? "success" : "error", computeFrontendBase(req)));
     return;
   }
   if (ok) {
+    // Completion marker for the popup-blocked fallback: set only here, after the
+    // whole callback succeeded. Presentation-only; the destination stays fixed.
+    const attemptId = parseLoginAttemptId(loginAttemptId);
+    if (attemptId) {
+      res.cookie(LOGIN_RETURN_MARKER_COOKIE, attemptId, {
+        httpOnly: false,
+        sameSite: "lax",
+        secure: cookieSecure(req),
+        path: "/",
+        maxAge: LOGIN_RETURN_MARKER_MAX_AGE_MS,
+      });
+    }
     res.redirect(frontendRedirect(req, "/"));
     return;
   }
@@ -415,7 +441,8 @@ async function upsertStanceWithHistory(
   }
 
   // BIP110 compatibility mirrors only — same transaction; failure rolls everything back.
-  if (proposalId === DEFAULT_PROPOSAL_ID) {
+  // Keyed on the BIP110 compatibility identity, never on the site landing galaxy.
+  if (proposalId === BIP110_COMPAT_PROPOSAL_ID) {
     const mirrored = await client.query(
       `
       UPDATE community_users
@@ -794,6 +821,20 @@ async function startXAuth(req: Request, res: Response): Promise<void> {
     path: "/",
     maxAge: 10 * 60 * 1000,
   });
+  // Popup-blocked fallback only: remember the client's attempt id (same cookie
+  // attributes/lifetime as the mode cookie). Never used for auth or redirects.
+  const loginAttempt = loginAttemptToRemember({ isPopup, rawAttempt: req.query.attempt });
+  if (loginAttempt) {
+    res.cookie(LOGIN_ATTEMPT_COOKIE, loginAttempt, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: cookieSecure(req),
+      path: "/",
+      maxAge: 10 * 60 * 1000,
+    });
+  } else {
+    res.clearCookie(LOGIN_ATTEMPT_COOKIE, { path: "/" });
+  }
 
   // E2E-only: optional per-login mock identity via ?e2e_user=… (never in production).
   if (CONSENSUSHEALTH_E2E) {
@@ -937,6 +978,9 @@ app.get("/auth/x/callback", async (req, res, next) => {
     // Cookie mode is only a fallback when no pending row is consumed.
     const modeCookiePopup = String(req.cookies?.consensushealth_oauth_mode || "") === "popup";
     res.clearCookie("consensushealth_oauth_mode", { path: "/" });
+    // Read and clear the fallback attempt id on every callback path.
+    const loginAttemptId = parseLoginAttemptId(req.cookies?.[LOGIN_ATTEMPT_COOKIE]);
+    res.clearCookie(LOGIN_ATTEMPT_COOKIE, { path: "/" });
     const e2eFailCookie = CONSENSUSHEALTH_E2E
       ? parseE2EOauthFailMode(req.signedCookies?.[E2E_OAUTH_FAIL_COOKIE])
       : null;
@@ -1157,7 +1201,7 @@ app.get("/auth/x/callback", async (req, res, next) => {
       maxAge: SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
       signed: true,
     });
-    finishAuthResult(req, res, true, isPopup);
+    finishAuthResult(req, res, true, isPopup, isPopup ? null : loginAttemptId);
   } catch (err) {
     console.error("[OAuth] callback exception:", err);
     next(err);
@@ -1450,7 +1494,7 @@ app.get("/api/community", async (req, res, next) => {
     }
 
     // BIP110: keep legacy bare-array response for public clients.
-    if (access.proposalId === DEFAULT_PROPOSAL_ID) {
+    if (access.proposalId === BIP110_COMPAT_PROPOSAL_ID) {
       res.json(withStance);
       return;
     }

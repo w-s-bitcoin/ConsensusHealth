@@ -6,14 +6,23 @@
 
 export type ProposalId = string;
 
-export type ProposalThemeKey = "nebula-red" | "nebula-cyan" | "nebula-violet" | "nebula-yellow";
+export type ProposalThemeKey =
+  | "nebula-red"
+  | "nebula-cyan"
+  | "nebula-violet"
+  | "nebula-yellow"
+  | "nebula-blue";
+
+/** A numbered BIP, or an open question / topic that has no BIP number. */
+export type ProposalKind = "bip" | "topic";
 
 /** Validated proposal lifecycle — never apply arbitrary DB strings to UI/access. */
 export type ProposalStatus = "final" | "ongoing" | "draft";
 
 export type ProposalSeedConfig = {
   id: ProposalId;
-  bipNumber: number;
+  /** BIP number, or null for a non-BIP topic. Never invent a number for a topic. */
+  bipNumber: number | null;
   shortName: string;
   title: string;
   description: string;
@@ -26,7 +35,22 @@ export type ProposalSeedConfig = {
   emptyMessage: string;
 };
 
+/**
+ * BIP110 compatibility identity — NOT the site landing galaxy.
+ *
+ * This value gates the legacy community_users/stance_history/stance_events
+ * mirror writes, the BIP110-only seed-account union, the legacy bare-array
+ * /api/community response, and the default for API callers that omit a
+ * proposal. It must stay "bip110" permanently. The public homepage landing
+ * galaxy is a separate, frontend-only concept (see src/config/proposals.ts).
+ */
 export const DEFAULT_PROPOSAL_ID: ProposalId = "bip110";
+
+/** Explicit alias used at BIP110 compatibility gates (same value, clearer intent). */
+export const BIP110_COMPAT_PROPOSAL_ID: ProposalId = DEFAULT_PROPOSAL_ID;
+
+/** Allowed shape for non-BIP topic ids/slugs (also used for /topic/:slug). */
+export const TOPIC_ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/;
 
 /** Stable advisory-lock key for consensus-universe migrations (arbitrary app-specific int). */
 export const CONSENSUS_UNIVERSE_ADVISORY_LOCK_KEY = 0x4348_554e; // "CHUN"
@@ -35,12 +59,25 @@ export const CONSENSUS_UNIVERSE_MIGRATION_VERSION = "2026-07-consensus-universe-
 
 export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
   {
+    id: "quantum-freeze",
+    bipNumber: null,
+    shortName: "Coin freeze",
+    title: "Coin freeze",
+    description: "Freeze coins to prevent quantum theft?",
+    order: 0,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-blue",
+    emptyMessage: "No answers yet. Be the first to answer this question.",
+  },
+  {
     id: "bip110",
     bipNumber: 110,
     shortName: "BIP110",
     title: "BIP-110",
     description: "Reduced Data Temporary Softfork",
-    order: 0,
+    order: 1,
     enabled: true,
     adminOnly: false,
     status: "final",
@@ -53,7 +90,7 @@ export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     shortName: "BIP54",
     title: "BIP-54",
     description: "Consensus Cleanup — fixes long-standing consensus vulnerabilities",
-    order: 1,
+    order: 2,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -67,7 +104,7 @@ export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     title: "BIP-448",
     description:
       "Taproot-native rebindable transactions and covenant building blocks for scalable payment protocols",
-    order: 2,
+    order: 3,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -81,7 +118,7 @@ export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     title: "BIP-460",
     description:
       "Cross-Input Signature Aggregation — improves transaction efficiency and can strengthen privacy by aggregating signatures across inputs",
-    order: 3,
+    order: 4,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -91,7 +128,13 @@ export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
 ];
 
 const BY_ID = new Map(PROPOSAL_SEEDS.map((p) => [p.id, p]));
-const BY_NUMBER = new Map(PROPOSAL_SEEDS.map((p) => [p.bipNumber, p]));
+const BY_NUMBER = new Map(
+  PROPOSAL_SEEDS.filter((p) => typeof p.bipNumber === "number").map((p) => [p.bipNumber as number, p])
+);
+
+export function proposalKind(p: { bipNumber?: number | null } | null | undefined): ProposalKind {
+  return typeof p?.bipNumber === "number" && Number.isFinite(p.bipNumber) ? "bip" : "topic";
+}
 
 export function resolveProposalStatus(raw: unknown): ProposalStatus {
   const key = String(raw ?? "")
@@ -118,17 +161,23 @@ export function getProposalSeedByBipNumber(n: unknown): ProposalSeedConfig | nul
   return BY_NUMBER.get(Math.trunc(num)) ?? null;
 }
 
-/** Accepts "bip110", "110", "BIP-110". Falls back when invalid. */
+/** Accepts "bip110", "110", "BIP-110", or an exact topic id. Falls back when invalid. */
 export function resolveProposalId(raw: unknown, fallback: ProposalId = DEFAULT_PROPOSAL_ID): ProposalId {
   return tryResolveProposalId(raw) ?? fallback;
 }
 
 /** Returns null when the identifier is unknown (does not fall back). */
 export function tryResolveProposalId(raw: unknown): ProposalId | null {
-  const s = String(raw ?? "")
+  const normalized = String(raw ?? "")
     .trim()
-    .toLowerCase()
-    .replace(/^bip-?/, "");
+    .toLowerCase();
+  if (!normalized) return null;
+  // Exact topic id first. A numeric string can never match a topic id.
+  if (TOPIC_ID_PATTERN.test(normalized)) {
+    const exact = getProposalSeedById(normalized);
+    if (exact) return exact.id;
+  }
+  const s = normalized.replace(/^bip-?/, "");
   if (!s) return null;
   const asId = getProposalSeedById(`bip${s}`);
   if (asId) return asId.id;
@@ -159,7 +208,9 @@ export function getProposalByBipNumber(n: unknown): ProposalSeedConfig | null {
 export type PublicProposalDto = {
   id: ProposalId;
   slug: string;
-  bip_number: number;
+  /** null for a non-BIP topic. */
+  bip_number: number | null;
+  kind: ProposalKind;
   short_name: string;
   title: string;
   description: string;
@@ -175,6 +226,7 @@ export function isValidThemeKey(raw: unknown): raw is ProposalThemeKey {
     raw === "nebula-red" ||
     raw === "nebula-cyan" ||
     raw === "nebula-violet" ||
-    raw === "nebula-yellow"
+    raw === "nebula-yellow" ||
+    raw === "nebula-blue"
   );
 }

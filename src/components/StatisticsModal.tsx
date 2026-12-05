@@ -10,6 +10,7 @@ export function StatisticsModal({
   error,
   apiBase = "",
   proposalId = "bip110",
+  proposal = null,
   heading = "Statistics",
   subtitle = "Current positions",
   onOpenInfoPage,
@@ -24,6 +25,7 @@ export function StatisticsModal({
   error?: string;
   apiBase?: string;
   proposalId?: string;
+  proposal?: { id?: string; bipNumber?: number | null } | null;
   heading?: string;
   subtitle?: string;
   onOpenInfoPage?: (page: "privacy" | "terms" | "how-it-works") => void;
@@ -109,7 +111,13 @@ export function StatisticsModal({
         </div>
 
         {data ? (
-          <StatisticsCards data={data} apiBase={apiBase} proposalId={proposalId} onRetryHistory={onRetryHistory} />
+          <StatisticsCards
+            data={data}
+            apiBase={apiBase}
+            proposalId={proposalId}
+            proposal={proposal}
+            onRetryHistory={onRetryHistory}
+          />
         ) : loading ? (
           <div style={{ opacity: 0.85, fontSize: 13 }}>Loading statistics...</div>
         ) : error ? (
@@ -140,7 +148,7 @@ export function StatisticsModal({
         )}
 
         <div style={{ marginTop: 16 }}>
-          <StanceCsvExportSection proposalId={proposalId} />
+          <StanceCsvExportSection proposalId={proposalId} proposal={proposal} />
         </div>
 
         {onOpenInfoPage ? (

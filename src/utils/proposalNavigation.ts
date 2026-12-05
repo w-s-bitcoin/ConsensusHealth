@@ -1,22 +1,23 @@
 import {
   adjacentProposals,
-  DEFAULT_PROPOSAL_ID,
   listEnabledProposals,
   parseProposalFromPathname,
   proposalPath,
+  resolveLandingProposalId,
   resolveProposalId,
   type ProposalConfig,
   type ProposalId,
 } from "../config/proposals";
 import { isOverviewPath, OVERVIEW_PATH } from "./consensusOverview";
 
-export function readProposalIdFromLocation(catalog?: ProposalConfig[]): ProposalId | null {
-  if (typeof window === "undefined") return DEFAULT_PROPOSAL_ID;
+/** Galaxy for the current location (landing for `/` and unknown paths). */
+export function readProposalIdFromLocation(catalog?: ProposalConfig[]): ProposalId {
+  if (typeof window === "undefined") return resolveLandingProposalId(catalog);
   return parseProposalFromPathname(window.location.pathname, catalog);
 }
 
 export function readShowOverviewFromLocation(): boolean {
-  if (typeof window === "undefined") return true;
+  if (typeof window === "undefined") return false;
   return isOverviewPath(window.location.pathname);
 }
 
@@ -53,7 +54,8 @@ export function normalizeIncomingProposalId(
   catalog?: ProposalConfig[]
 ): ProposalId {
   const list = listEnabledProposals(catalog);
-  const id = resolveProposalId(raw, list, DEFAULT_PROPOSAL_ID);
+  const landing = resolveLandingProposalId(list);
+  const id = resolveProposalId(raw, list, landing);
   if (list.some((p) => p.id === id)) return id;
-  return list[0]?.id || DEFAULT_PROPOSAL_ID;
+  return landing;
 }

@@ -72,21 +72,49 @@ test("App auto-opens stance-less ongoing galaxies once per visit without draft l
   assert.match(appSrc, /setStanceChoiceStatus\(""\)/);
 });
 
-test("toolbarStanceMeta maps UI stance to chip + API value", () => {
+test("toolbarStanceMeta maps UI stance to chip + API value (BIP wording unchanged)", () => {
   assert.deepEqual(toolbarStanceMeta("against"), {
     label: "Against",
+    fullLabel: "Against",
     className: "stanceSeg--red",
     api: "against",
   });
   assert.deepEqual(toolbarStanceMeta("approve"), {
     label: "Approve",
+    fullLabel: "Approve",
     className: "stanceSeg--green",
     api: "support",
   });
   assert.deepEqual(toolbarStanceMeta("neutral"), {
     label: "Neutral",
+    fullLabel: "Neutral",
     className: "stanceSeg--gray",
     api: "neutral",
   });
   assert.equal(toolbarStanceMeta(""), null);
+  const bip = { id: "bip54", bipNumber: 54 };
+  assert.equal(toolbarStanceMeta("neutral", bip)?.className, "stanceSeg--gray");
+  assert.equal(toolbarStanceMeta("neutral", bip)?.label, "Neutral");
+});
+
+test("toolbarStanceMeta for the freeze topic: short chip, full accessible label, white middle chip", () => {
+  const topic = { id: "quantum-freeze", bipNumber: null };
+  assert.deepEqual(toolbarStanceMeta("against", topic), {
+    label: "No",
+    fullLabel: "No — don't freeze",
+    className: "stanceSeg--red",
+    api: "against",
+  });
+  assert.deepEqual(toolbarStanceMeta("neutral", topic), {
+    label: "Don't know",
+    fullLabel: "Don't know",
+    className: "stanceSeg--white",
+    api: "neutral",
+  });
+  assert.deepEqual(toolbarStanceMeta("approve", topic), {
+    label: "Yes",
+    fullLabel: "Yes — freeze",
+    className: "stanceSeg--green",
+    api: "support",
+  });
 });

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { FALLBACK_PROPOSALS } from "../config/proposals.js";
 import { STANCE_COLORS } from "./stanceColors.js";
 import {
+  OVERVIEW_PATH,
   isOverviewPath,
   buildStanceStarKeys,
   listOverviewCompletedProposals,
@@ -19,21 +20,26 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-test("isOverviewPath recognizes only the root landing path", () => {
-  assert.equal(isOverviewPath("/"), true);
-  assert.equal(isOverviewPath(""), true);
-  assert.equal(isOverviewPath("/?x=1"), true);
+test("isOverviewPath recognizes only /overview (root now opens the landing galaxy)", () => {
+  assert.equal(OVERVIEW_PATH, "/overview");
+  assert.equal(isOverviewPath("/overview"), true);
+  assert.equal(isOverviewPath("/overview/"), true);
+  assert.equal(isOverviewPath("/overview?x=1#y"), true);
+  assert.equal(isOverviewPath("/"), false);
+  assert.equal(isOverviewPath(""), false);
+  assert.equal(isOverviewPath("/?x=1"), false);
+  assert.equal(isOverviewPath("/topic/quantum-freeze"), false);
   assert.equal(isOverviewPath("/bip/54"), false);
   assert.equal(isOverviewPath("/bip/110"), false);
   assert.equal(isOverviewPath("/privacy"), false);
 });
 
-test("overview lists three ongoing cards and BIP110 completed from catalog status", () => {
+test("overview lists the topic plus three ongoing BIPs, and BIP110 completed, from catalog status", () => {
   const ongoing = listOverviewOngoingProposals(FALLBACK_PROPOSALS);
   const completed = listOverviewCompletedProposals(FALLBACK_PROPOSALS);
   assert.deepEqual(
     ongoing.map((p) => p.id),
-    ["bip54", "bip448", "bip460"]
+    ["quantum-freeze", "bip54", "bip448", "bip460"]
   );
   assert.deepEqual(
     completed.map((p) => p.id),
@@ -44,8 +50,8 @@ test("overview lists three ongoing cards and BIP110 completed from catalog statu
 });
 
 test("overview heading and aggregate helpers stay honest", () => {
-  assert.equal(overviewHeading(3), "ACTIVE CONSENSUS — 3 ongoing proposals");
-  assert.equal(overviewHeading(1), "ACTIVE CONSENSUS — 1 ongoing proposal");
+  assert.equal(overviewHeading(4), "ACTIVE CONSENSUS — 4 ongoing topics");
+  assert.equal(overviewHeading(1), "ACTIVE CONSENSUS — 1 ongoing topic");
   assert.equal(
     sumStanceSelections([
       {
@@ -283,4 +289,27 @@ test("overview hides proposal-specific footer and statistics controls", () => {
   assert.match(appSrc, /!showOverview && !showNameTheFork \? <div style=\{styles\.footerNote\}/);
   assert.match(appSrc, /!showOverview && !showNameTheFork \? \(\s*<>\s*<button[^>]+onClick=\{openStatsModal\}/);
   assert.match(appSrc, /setShowStatsModal\(false\)/);
+});
+
+test("personal stance row uses topic wording and white for Don't know; BIPs unchanged", () => {
+  const topic = FALLBACK_PROPOSALS.find((p) => p.id === "quantum-freeze");
+  const bip = FALLBACK_PROPOSALS.find((p) => p.id === "bip54");
+  const t = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "neutral", proposal: topic });
+  assert.equal(t.valueLabel, "Don't know");
+  assert.equal(t.text, "Your stance: Don't know");
+  assert.equal(t.valueColor, "#ffffff");
+  const tNo = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "against", proposal: topic });
+  assert.equal(tNo.valueLabel, "No — don't freeze");
+  const tYes = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "support", proposal: topic });
+  assert.equal(tYes.valueLabel, "Yes — freeze");
+  const b = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "neutral", proposal: bip });
+  assert.equal(b.valueLabel, "Neutral");
+  assert.equal(b.valueColor, "rgba(226, 232, 240, 0.92)");
+  // No proposal (legacy callers) keeps the BIP wording.
+  const legacy = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "approve" });
+  assert.equal(legacy.valueLabel, "Approve");
+  // "Not chosen" stays distinct from Don't know.
+  const none = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: null, proposal: topic });
+  assert.equal(none.kind, "not_chosen");
+  assert.equal(none.valueLabel, "Not chosen");
 });

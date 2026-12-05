@@ -58,9 +58,24 @@ import {
   isFinalProposal,
   isOngoingProposal,
   proposalGithubUrl,
+  resolveLandingProposalId,
   statisticsActionLabel,
   statisticsModalCopy,
 } from "./config/proposals";
+import {
+  stanceColor as presentationStanceColor,
+  stanceLabel,
+  stanceLabels,
+  stanceShortLabels,
+} from "./config/proposalPresentation";
+import {
+  buildLoginReturnSnapshot,
+  clearLoginReturnSnapshot,
+  newLoginAttemptId,
+  resolveBootLoginReturn,
+  reusableLoginReturnAccounts,
+  writeLoginReturnSnapshot,
+} from "./utils/loginReturn";
 import {
   normalizeIncomingProposalId,
   readProposalIdFromLocation,
@@ -143,8 +158,6 @@ import {
 } from "./utils/galaxyViewport";
 import {
   AUTH_CHANNEL_NAME,
-  LOGIN_RETURN_KEY,
-  LOGIN_RETURN_MAX_AGE_MS,
   buildPopupFeatures,
   isAuthResultMessage,
   isAuthSuccessMessage,
@@ -343,18 +356,26 @@ const STANCE = {
   APPROVE: "approve",
 };
 
-function stanceColor(stance) {
-  if (stance === STANCE.AGAINST) return "rgba(220, 38, 38, 0.9)";   // red
-  if (stance === STANCE.APPROVE) return "rgba(34, 197, 94, 0.9)";   // green
-  if (stance === STANCE.NEUTRAL) return "rgba(156, 163, 175, 0.9)"; // gray
-  return null;
+/**
+ * Canvas ring colour for the active proposal (BIP: red / grey / green;
+ * topic: red / white / green). Unknown stances draw no ring.
+ */
+function stanceColor(stance, proposal = null) {
+  if (stance !== STANCE.AGAINST && stance !== STANCE.APPROVE && stance !== STANCE.NEUTRAL) return null;
+  return presentationStanceColor(proposal, stance, "ring");
 }
 
-function stanceHeaderColor(stance) {
-  if (stance === STANCE.AGAINST) return "#ef4444";
-  if (stance === STANCE.APPROVE) return "#22c55e";
-  if (stance === STANCE.NEUTRAL) return "#cbd5e1";
-  return "#cbd5e1";
+function stanceHeaderColor(stance, proposal = null) {
+  if (stance !== STANCE.AGAINST && stance !== STANCE.APPROVE && stance !== STANCE.NEUTRAL) return "#cbd5e1";
+  return presentationStanceColor(proposal, stance, "header");
+}
+
+function safeSessionStorage() {
+  try {
+    return typeof window !== "undefined" ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
 }
 
 function getStanceForHandle(map, handle) {
@@ -691,32 +712,6 @@ function missingAvatarSrcUrl() {
   return canonicalAvatarSrc(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
 }
 
-/**
- * Read + clear the one-shot login-return snapshot written before a popup-blocked
- * OAuth redirect. Returns the restored dataset (to skip a graph refetch) or null.
- */
-function consumeLoginReturnSnapshot() {
-  let raw = null;
-  try {
-    raw = sessionStorage.getItem(LOGIN_RETURN_KEY);
-    if (raw) sessionStorage.removeItem(LOGIN_RETURN_KEY);
-  } catch {
-    return null;
-  }
-  if (!raw) return null;
-  try {
-    const snap = JSON.parse(raw);
-    if (!snap || typeof snap !== "object") return null;
-    if (!Array.isArray(snap.accounts) || snap.accounts.length === 0) return null;
-    if (typeof snap.ts !== "number" || Date.now() - snap.ts > LOGIN_RETURN_MAX_AGE_MS) return null;
-    return {
-      accounts: snap.accounts.filter((r) => (r?.handle ?? "").toString().trim().length > 0),
-      selectedHandle: snap.selectedHandle ?? null,
-    };
-  } catch {
-    return null;
-  }
-}
 
 /** Load canonical seeded accounts + community accounts and merge by handle. */
 async function loadAccounts(proposalId = DEFAULT_PROPOSAL_ID, signal) {
@@ -1010,6 +1005,28 @@ export default function App() {
   const searchWrapRef = useRef(null);
   const searchInputRef = useRef(null);
   const [me, setMe] = useState(null);
+  // Popup-blocked OAuth fallback: consume + decide once per page load, BEFORE the
+  // initial route state is read, so a genuine return paints its own route first.
+  const [bootLoginReturn] = useState(() => {
+    const decision =
+      typeof window === "undefined"
+        ? { route: null, applied: null, expireMarker: false }
+        : resolveBootLoginReturn({
+            storage: safeSessionStorage(),
+            doc: typeof document !== "undefined" ? document : null,
+            pathname: window.location.pathname,
+            now: Date.now(),
+            catalog: FALLBACK_PROPOSALS,
+            secure: window.location.protocol === "https:",
+          });
+    if (decision.route && typeof window !== "undefined") {
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      const target = `${decision.route.path}${window.location.search}${window.location.hash}`;
+      if (current !== target) window.history.replaceState(window.history.state, "", target);
+    }
+    return decision;
+  });
+  const loginReturnAppliedRef = useRef(bootLoginReturn.applied);
   const [showOverview, setShowOverview] = useState(() => readShowOverviewFromLocation());
   const [showNameTheFork, setShowNameTheFork] = useState(() =>
     typeof window !== "undefined" ? isNameTheForkPath(window.location.pathname) : false
@@ -1018,12 +1035,10 @@ export default function App() {
   const [nameTheForkTravel, setNameTheForkTravel] = useState(false);
   const nameTheForkTravelLockRef = useRef(false);
   const nameTheForkEnteredFromRef = useRef(null);
-  const [activeProposalId, setActiveProposalId] = useState(() => {
-    const fromPath = readProposalIdFromLocation();
-    return fromPath || DEFAULT_PROPOSAL_ID;
-  });
+  const [activeProposalId, setActiveProposalId] = useState(() => readProposalIdFromLocation());
+  // Where closing an info page returns to. Default (info page opened directly by URL): the landing galaxy on `/`.
   const resumeAfterInfoRef = useRef(
-    /** @type {{ kind: "overview" } | { kind: "proposal"; id: string }} */ ({ kind: "overview" })
+    /** @type {{ kind: "overview" } | { kind: "landing" } | { kind: "proposal"; id: string }} */ ({ kind: "landing" })
   );
   const infoPageReturnFocusRef = useRef(/** @type {Element | null} */ (null));
   const [galaxyTravel, setGalaxyTravel] = useState(null); // { from, to, progress } | null
@@ -1233,18 +1248,24 @@ export default function App() {
 
   // Persist a lightweight snapshot so the popup-blocked redirect fallback can
   // restore the graph after the callback WITHOUT refetching the dataset.
+  // Popup-blocked fallback: bind a snapshot of the current view to a fresh
+  // attempt id. Written for every restorable view, including empty galaxies.
+  // Returns the attempt id to send with the login, or null (no return routing).
   function saveLoginReturnSnapshot() {
-    try {
-      if (!accounts.length) return;
-      const snap = {
-        ts: Date.now(),
-        accounts,
-        selectedHandle: selectedHandle ?? null,
-      };
-      sessionStorage.setItem(LOGIN_RETURN_KEY, JSON.stringify(snap));
-    } catch {
-      // Quota / serialization / disabled storage: fall back to a normal reload.
-    }
+    const storage = safeSessionStorage();
+    clearLoginReturnSnapshot(storage);
+    const attemptId = newLoginAttemptId();
+    if (!attemptId || typeof window === "undefined") return null;
+    const snap = buildLoginReturnSnapshot({
+      now: Date.now(),
+      attemptId,
+      pathname: window.location.pathname,
+      catalog: proposalCatalog,
+      accounts: showOverview || showNameTheFork ? [] : accounts,
+      selectedHandle: selectedHandle ?? null,
+    });
+    if (!snap) return null;
+    return writeLoginReturnSnapshot(storage, snap) ? attemptId : null;
   }
 
   function stopAuthPopupWatch() {
@@ -1282,10 +1303,14 @@ export default function App() {
     }
     if (!popup) {
       // Popup blocked: preserve state and fall back to a normal full-page redirect.
-      saveLoginReturnSnapshot();
-      window.location.assign("/auth/x/login");
+      const attemptId = saveLoginReturnSnapshot();
+      window.location.assign(
+        attemptId ? `/auth/x/login?attempt=${encodeURIComponent(attemptId)}` : "/auth/x/login"
+      );
       return;
     }
+    // Popup login never navigates; drop any pending fallback snapshot.
+    clearLoginReturnSnapshot(safeSessionStorage());
     authInFlightRef.current = true;
     authPopupRef.current = popup;
     setAuthBusy(true);
@@ -1470,7 +1495,6 @@ export default function App() {
   }, [me, activeProposalId]);
   const meStance = meForActiveProposal?.stance ? normalizedStance(meForActiveProposal.stance) : "";
   const meHasStance = userHasChosenStance(meForActiveProposal);
-  const meStanceToolbar = toolbarStanceMeta(meStance);
   const meHandleLower = safeLower(me?.handle);
   const isPrivilegedEditor = useMemo(() => isPrivilegedManualEditor(me?.handle), [me?.handle]);
   const isStanceAnalystUser = useMemo(
@@ -1486,6 +1510,10 @@ export default function App() {
     () => getProposalById(activeProposalId, proposalCatalog),
     [activeProposalId, proposalCatalog]
   );
+  // Long-lived canvas/hover closures read the active proposal's presentation through this ref.
+  const activeProposalRef = useRef(activeProposal);
+  activeProposalRef.current = activeProposal;
+  const meStanceToolbar = toolbarStanceMeta(meStance, activeProposal);
   const canChooseOwnStance =
     !showOverview &&
     !showNameTheFork &&
@@ -1559,9 +1587,13 @@ export default function App() {
   const openInfoPage = useCallback((page) => {
     const next = parseInfoPagePath(`/${page}`) || page;
     if (!next) return;
+    const onLandingAlias =
+      typeof window !== "undefined" && (window.location.pathname.replace(/\/+$/, "") || "/") === "/";
     resumeAfterInfoRef.current = showOverview
       ? { kind: "overview" }
-      : { kind: "proposal", id: activeProposalId };
+      : onLandingAlias
+        ? { kind: "landing" }
+        : { kind: "proposal", id: activeProposalId };
     // Capture invoker before React re-renders; restore after inert clears on close.
     if (typeof document !== "undefined") {
       infoPageReturnFocusRef.current = document.activeElement;
@@ -1588,6 +1620,12 @@ export default function App() {
       if (resume?.kind === "overview") {
         writeOverviewToLocation(false);
         setShowOverview(true);
+      } else if (resume?.kind === "landing") {
+        const target = `/${window.location.search}${window.location.hash}`;
+        const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        if (current !== target) window.history.pushState({ landing: true }, "", target);
+        setShowOverview(false);
+        setActiveProposalId(resolveLandingProposalId(proposalCatalog));
       } else {
         const id = resume?.id || activeProposalId;
         writeProposalIdToLocation(id, false, proposalCatalog);
@@ -2866,13 +2904,14 @@ export default function App() {
         setLoading(true);
         setErr("");
         setErrRequestId("");
-        // Popup-blocked login fallback: if we just came back from a full-page
-        // OAuth redirect, restore the previously loaded dataset instead of
-        // refetching the whole graph.
-        const restored = consumeLoginReturnSnapshot();
-        if (restored && proposalId === DEFAULT_PROPOSAL_ID) {
+        // Popup-blocked login fallback: on the FIRST load only, reuse the dataset
+        // saved before a verified OAuth return — and only for this exact proposal
+        // and only when non-empty. Cleared regardless, so it can never paint later.
+        const restored = reusableLoginReturnAccounts(loginReturnAppliedRef.current, proposalId);
+        loginReturnAppliedRef.current = null;
+        if (restored) {
           if (dead) return;
-          setAccounts(restored.accounts);
+          setAccounts(restored.accounts.filter((r) => (r?.handle ?? "").toString().trim().length > 0));
           if (restored.selectedHandle) setSelectedHandle(restored.selectedHandle);
           return;
         }
@@ -2924,11 +2963,7 @@ export default function App() {
       }
       setShowOverview(false);
       const fromPath = readProposalIdFromLocation(proposalCatalog);
-      const next = normalizeIncomingProposalId(
-        fromPath || DEFAULT_PROPOSAL_ID,
-        adminGalaxiesEnabled,
-        proposalCatalog
-      );
+      const next = normalizeIncomingProposalId(fromPath, adminGalaxiesEnabled, proposalCatalog);
       setActiveProposalId(next);
     }
     window.addEventListener("popstate", onPopState);
@@ -4340,7 +4375,7 @@ export default function App() {
       setHistoryPanel({
         ...placed,
         loading: false,
-        view: buildHistoryPanelView(cached, hover.stance),
+        view: buildHistoryPanelView(cached, hover.stance, stanceLabels(activeProposalRef.current)),
       });
       return;
     }
@@ -4365,7 +4400,7 @@ export default function App() {
       setHistoryPanel({
         ...again,
         loading: false,
-        view: buildHistoryPanelView(events, hover.stance),
+        view: buildHistoryPanelView(events, hover.stance, stanceLabels(activeProposalRef.current)),
       });
     } catch {
       if (controller.signal.aborted) return;
@@ -4375,7 +4410,7 @@ export default function App() {
       setHistoryPanel({
         ...again,
         loading: false,
-        view: buildHistoryPanelView([], hover.stance),
+        view: buildHistoryPanelView([], hover.stance, stanceLabels(activeProposalRef.current)),
       });
     } finally {
       if (historyAbortRef.current === controller) historyAbortRef.current = null;
@@ -5585,7 +5620,7 @@ export default function App() {
       const drawSide = n.side;
       const r = radius(drawSide);
       const stance = getNodeStance(n, labels);
-      const aura = stanceColor(stance);
+      const aura = stanceColor(stance, activeProposalRef.current);
       const baseFill =
         aura && n.tweetCount > 0
           ? aura.replace(/[\d.]+\)$/, "0.16)")
@@ -6007,7 +6042,7 @@ export default function App() {
       const isInSearch = qset ? qset.has(n.handle) : true;
       const alpha = playbackActive || isInSearch ? 1 : 0.12;
       const stance = getNodeStance(n, labels);
-      const aura = stanceColor(stance);
+      const aura = stanceColor(stance, activeProposalRef.current);
       const baseFill =
         aura && n.tweetCount > 0
           ? aura.replace(/[\d.]+\)$/, `${0.16 * alpha})`)
@@ -6088,7 +6123,7 @@ export default function App() {
         if (!playbackShowsWorldNode(n)) continue;
         if (!introShowsWorldNode(n)) continue;
         const stance = getNodeStance(n, labels);
-        const aura = stanceColor(stance);
+        const aura = stanceColor(stance, activeProposalRef.current);
         if (!aura) continue;
         const glow = getGlow(aura, n.side, false);
         if (!glow?.canvas) continue;
@@ -6186,7 +6221,7 @@ export default function App() {
       const nin = nodes.find((nn) => normalizeHandle(nn.handle) === nh);
       if (nin) {
         const stanceOv = getNodeStance(nin, labels);
-        const auraOv = stanceColor(stanceOv);
+        const auraOv = stanceColor(stanceOv, activeProposalRef.current);
         const finalCx = nin.x * scale + tx;
         const finalCy = nin.y * scale + ty;
         const finalSide = nin.side * scale;
@@ -6726,11 +6761,18 @@ export default function App() {
     />
   ) : null;
 
+  const brandTitle = (
+    <div className="appHeader__brand" style={styles.brandWrap}>
+      <img src={`${getBase()}/favicon.svg`} width="26" height="26" alt="" aria-hidden="true" style={{ flexShrink: 0 }} />
+      <div className="appHeader__brandText" style={styles.title}>Consensus Health</div>
+    </div>
+  );
+
   if (loading) {
     return (
       <div style={styles.page}>
         <div style={styles.header}>
-          <div style={styles.title}>Consensus Health</div>
+          {brandTitle}
           <div style={styles.sub}>Loading data…</div>
         </div>
         {infoPagesOverlay}
@@ -6742,7 +6784,7 @@ export default function App() {
     return (
       <div style={styles.page}>
         <div style={styles.header}>
-          <div style={styles.title}>Consensus Health</div>
+          {brandTitle}
           <div style={styles.sub}>Temporarily unavailable</div>
         </div>
         <div style={styles.errBox} role="alert">
@@ -6816,9 +6858,7 @@ export default function App() {
       }
     >
       <div ref={headerRef} className="appHeader" style={styles.header}>
-        <div className="appHeader__brand" style={styles.brandWrap}>
-          <div style={styles.title}>Consensus Health</div>
-        </div>
+        {brandTitle}
         <div
           ref={searchWrapRef}
           className={`appHeader__search${searchOpen ? " is-open" : ""}`}
@@ -6939,9 +6979,12 @@ export default function App() {
                   </a>
                   <span
                     className="selectedUserCard__stance"
-                    style={{ color: stanceHeaderColor(selectedHeaderStance) }}
+                    style={{
+                      color: stanceHeaderColor(selectedHeaderStance, activeProposal),
+                      textTransform: activeProposal?.bipNumber == null ? "none" : undefined,
+                    }}
                   >
-                    {selectedHeaderStance || "unlabeled"}
+                    {stanceLabel(activeProposal, selectedHeaderStance) || selectedHeaderStance || "unlabeled"}
                   </span>
                 </div>
               </div>
@@ -7136,7 +7179,7 @@ export default function App() {
                       style={{ ...styles.stanceSegment, gridTemplateColumns: "1fr" }}
                       aria-label={
                         meHasStance && meStanceToolbar
-                          ? `Your ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.label}`
+                          ? `Your ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}`
                           : `Choose your ${activeProposal?.title || "proposal"} position`
                       }
                     >
@@ -7154,15 +7197,15 @@ export default function App() {
                   ) : meHasStance && meStanceToolbar ? (
                     <div
                       style={{ ...styles.stanceSegment, gridTemplateColumns: "1fr" }}
-                      aria-label={`Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.label}`}
+                      aria-label={`Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}`}
                     >
                       <button
                         type="button"
                         className={`stanceSeg stanceSeg--solo stanceSeg--locked ${meStanceToolbar.className} is-active`}
                         title={
                           isFinalProposal(activeProposal)
-                            ? `Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.label}. Manage your stance explanation.`
-                            : `Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.label}.`
+                            ? `Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}. Manage your stance explanation.`
+                            : `Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}.`
                         }
                         onClick={canManageOwnExplanation ? openOwnStanceChoice : undefined}
                         disabled={!canManageOwnExplanation}
@@ -7484,11 +7527,11 @@ export default function App() {
                 flexDirection: stanceListLayout.isNarrow ? "column" : "row",
               }}
             >
-              {[
-                { key: STANCE.AGAINST, title: "Against", color: "#ef4444" },
-                { key: STANCE.NEUTRAL, title: "Neutral", color: "#cbd5e1" },
-                { key: STANCE.APPROVE, title: "Approve", color: "#22c55e" },
-              ].map(({ key, title, color }) => {
+              {[STANCE.AGAINST, STANCE.NEUTRAL, STANCE.APPROVE].map((key) => ({
+                key,
+                title: stanceShortLabels(activeProposal)[key],
+                color: stanceHeaderColor(key, activeProposal),
+              })).map(({ key, title, color }) => {
                 const rows = stanceListRowsByStance[key] || [];
                 const sel = selectedHandle ? normalizeHandle(selectedHandle) : "";
                 const L = stanceListLayout;
@@ -7583,7 +7626,9 @@ export default function App() {
           <span>
             {isFinalProposal(activeProposal)
               ? "Final positions are self-reported or curated and are now read-only."
-              : "Positions are self-reported by authenticated accounts for this ongoing proposal."}
+              : activeProposal?.bipNumber == null
+                ? "Answers are self-reported by authenticated accounts for this open question. Not a binding vote."
+                : "Positions are self-reported by authenticated accounts for this ongoing proposal."}
           </span>
           {isFinalProposal(activeProposal) ? <CuratedStanceInfo /> : null}
         </div>
@@ -7651,6 +7696,7 @@ export default function App() {
             error={statsError}
             apiBase={API_BASE}
             proposalId={activeProposalId}
+            proposal={activeProposal}
             heading={statsModalCopy.heading}
             subtitle={statsModalCopy.subtitle}
             escapeEnabled={!infoPagePath}
@@ -7680,6 +7726,7 @@ export default function App() {
           statusMessage={stanceChoiceStatus}
           errorMessage={stanceChoiceError}
           proposalLabel={activeProposal?.title || "proposal"}
+          proposal={activeProposal}
           proposalGithubUrl={activeProposalGithubUrl}
           proposalAbout={activeProposalAbout}
           disclosureNotice={
@@ -7755,7 +7802,7 @@ export default function App() {
         <div style={styles.modalBackdrop} onClick={() => setManualUserPickerOpen(false)}>
           <div style={{ ...styles.manualEditCard, width: "min(440px, calc(100vw - 32px))" }} onClick={(e) => e.stopPropagation()}>
             <div style={styles.manualEditTitle}>
-              Set user position · {activeProposal?.title || "BIP-110"}
+              Set user position · {activeProposal?.title || "proposal"}
             </div>
             <input
               className="appInput"
@@ -7798,7 +7845,7 @@ export default function App() {
         <div style={styles.modalBackdrop} onClick={() => setManualEditTarget(null)}>
           <div style={styles.manualEditCard} onClick={(e) => e.stopPropagation()}>
             <div style={styles.manualEditTitle}>
-              {manualEditTargetIsSelf ? "Choose your position" : "Set user position"} · {activeProposal?.title || "BIP-110"}
+              {manualEditTargetIsSelf ? "Choose your position" : "Set user position"} · {activeProposal?.title || "proposal"}
             </div>
             <div style={styles.manualEditRow}>
               <img
@@ -7834,7 +7881,7 @@ export default function App() {
                   onClick={() => setManualEditChoice(stanceKey)}
                   disabled={manualEditBusy}
                 >
-                  {stanceKey === "approve" ? "Approve" : stanceKey === "against" ? "Against" : "Neutral"}
+                  {stanceLabels(activeProposal)[stanceKey]}
                 </button>
               ))}
             </div>
@@ -7907,6 +7954,7 @@ export default function App() {
           user={me}
           avatarSrc={meHaloAvatarSrc || meChipAvatarSrc}
           stance={meStance || labels[normalizeHandle(me?.handle)] || "neutral"}
+          proposal={activeProposal}
         />
       ) : null}
     </div>

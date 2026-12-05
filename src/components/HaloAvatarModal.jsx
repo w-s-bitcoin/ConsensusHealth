@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { STANCE_LABELS } from "../utils/stanceColors";
+import { stanceLabels } from "../config/proposalPresentation";
 import {
   assertHaloAvatarAdmin,
   haloAvatarFilename,
@@ -31,6 +31,8 @@ export function HaloAvatarModal({
   user,
   avatarSrc,
   stance,
+  /** Active proposal; drives the stance label and (for topics) the white middle answer. */
+  proposal = null,
 }) {
   const [previewUrl, setPreviewUrl] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,7 +40,8 @@ export function HaloAvatarModal({
   const revokePreviewRef = useRef(null);
 
   const stanceKey = useMemo(() => normalizeHaloStance(stance), [stance]);
-  const haloColor = useMemo(() => haloColorForStance(stanceKey), [stanceKey]);
+  const haloColor = useMemo(() => haloColorForStance(stanceKey, proposal), [stanceKey, proposal]);
+  const labels = useMemo(() => stanceLabels(proposal), [proposal]);
   const downloadName = useMemo(
     () => haloAvatarFilename(stanceKey, accountHandle(user)),
     [stanceKey, user]
@@ -141,7 +144,7 @@ export function HaloAvatarModal({
           <div>
             <div style={styles.title}>Download Halo Avatar</div>
             <div style={styles.subtitle}>
-              {STANCE_LABELS[stanceKey]} halo · {HALO_AVATAR_OUTPUT_SIZE}×{HALO_AVATAR_OUTPUT_SIZE} PNG
+              {labels[stanceKey]} halo · {HALO_AVATAR_OUTPUT_SIZE}×{HALO_AVATAR_OUTPUT_SIZE} PNG
             </div>
           </div>
           <button type="button" className="toolbarBtn" onClick={() => onClose?.()} aria-label="Close">
@@ -165,7 +168,7 @@ export function HaloAvatarModal({
 
         <div style={styles.metaRow}>
           <span style={{ ...styles.swatch, background: haloColor }} aria-hidden="true" />
-          <span style={styles.metaText}>Stance color: {STANCE_LABELS[stanceKey]}</span>
+          <span style={styles.metaText}>Stance color: {labels[stanceKey]}</span>
         </div>
 
         {error ? (

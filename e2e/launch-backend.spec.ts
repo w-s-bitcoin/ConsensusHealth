@@ -98,7 +98,7 @@ test.describe("1 — anonymous shell + API", () => {
   });
 
   for (const path of BIP_PATHS) {
-    test(`loads BIP route ${path}`, async ({ page }) => {
+    test(`loads route ${path}`, async ({ page }) => {
       await page.goto(path);
       await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
       const me = await fetchMe(page);
@@ -726,12 +726,32 @@ test.describe("10b — Name the Fork easter egg", () => {
     await expect(page).toHaveURL(/\/bip\/54/, { timeout: 15_000 });
   });
 
-  test("discovery star appears in stance-lists galaxy view", async ({ page }) => {
+  // The stance-lists view is intentionally parked in App.jsx (`void applyStanceListsView`)
+  // and has no Options control; keep fork-discovery coverage in the supported
+  // alternate galaxy view (equal-size avatars) instead.
+  test("Options offer the supported views; discovery star works in the normal galaxy view", async ({
+    page,
+  }) => {
     await page.goto("/bip/54");
     await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "Options" }).click();
-    await page.getByLabel("Stance lists view").check();
-    await expect(page.getByText(/Within each stance/i)).toBeVisible({ timeout: 15_000 });
+    for (const label of ["Equal avatar size", /Plebs/, /Influencers/, "X join date"]) {
+      await expect(page.getByLabel(label)).toBeVisible();
+    }
+    await expect(page.getByLabel("Stance lists view")).toHaveCount(0);
+    // Equal-size mode: the galaxy chrome deliberately hides distant galaxies
+    // (ConsensusUniverseChrome showDistantGalaxies={!equalAvatarSizeEnabled}).
+    await page.getByLabel("Equal avatar size").check();
+    await expect(page.getByText(/Equal-size avatars packed to fill the screen/i)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".distantGalaxy")).toHaveCount(0);
+    // Back to the normal galaxy view, close Options (the star hides while menus are open).
+    await page.getByLabel("Equal avatar size").uncheck();
+    await expect(page.getByText(/Size of avatars is proportional to number of followers/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.getByRole("button", { name: "Options" }).click();
+    await expect(page.getByLabel("Equal avatar size")).toHaveCount(0);
+    await expect(page.locator(".distantGalaxy").first()).toBeVisible({ timeout: 15_000 });
     const star = page.getByRole("button", { name: "Discover a hidden galaxy" });
     await expect(star).toBeVisible({ timeout: 15_000 });
     await star.click();
@@ -809,11 +829,11 @@ test.describe("10b — Name the Fork easter egg", () => {
     });
     await expect(page.getByRole("button", { name: /^Vote$/ })).toHaveCount(0);
 
-    await page.getByRole("button", { name: "Vote for Bdash" }).click();
+    await page.getByRole("button", { name: "Vote for Bdash", exact: true }).click();
     await expect(page.getByText("Vote recorded.")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText(/Your vote:\s*Bdash/i)).toBeVisible();
+    await expect(page.getByText(/Your vote:\s*Bdash$/i)).toBeVisible();
 
-    await page.getByRole("button", { name: "Vote for Bdash" }).click();
+    await page.getByRole("button", { name: "Vote for Bdash", exact: true }).click();
     await expect(page.getByText("This is your current vote.")).toBeVisible({ timeout: 10_000 });
 
     await page.getByRole("button", { name: "Vote for BcashJr" }).click();
@@ -835,8 +855,9 @@ test.describe("10b — Name the Fork easter egg", () => {
   });
 
   test("Name the Fork is absent from Consensus Overview", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
+    // The overview moved to /overview; `/` is now the landing galaxy.
+    await page.goto("/overview");
+    await expect(page.getByRole("region", { name: "Consensus Overview" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole("button", { name: "Discover a hidden galaxy" })).toHaveCount(0);
   });
 
@@ -845,9 +866,9 @@ test.describe("10b — Name the Fork easter egg", () => {
     await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page.getByText("BcashJr")).toBeVisible();
-    await expect(page.getByText("BdashJr")).toBeVisible();
-    await expect(page.getByText("Bdash")).toBeVisible();
+    await expect(page.getByText("BcashJr", { exact: true })).toBeVisible();
+    await expect(page.getByText("BdashJr", { exact: true })).toBeVisible();
+    await expect(page.getByText("Bdash", { exact: true })).toBeVisible();
     await expect(page.getByText("Bitcoin110")).toBeVisible();
     const vote = await apiJson(request, "/api/name-the-fork/vote", {
       method: "POST",
@@ -862,37 +883,39 @@ test.describe("11 — viewports + galaxy slots + travel + overflow", () => {
   test("distant galaxy slots use fixed percent left/top; active hidden", async ({ page }) => {
     await page.goto("/bip/54");
     await page.waitForSelector(".distantGalaxy", { timeout: 30_000 });
+    // Identify each distant galaxy by proposal id via the live catalog title,
+    // never by list position (the landing topic now sorts first).
+    const catalog = (await page.evaluate(async () => (await fetch("/api/proposals")).json())) as {
+      items: Array<{ id: string; title: string }>;
+    };
+    const idByTitle = new Map(catalog.items.map((p) => [p.title, p.id]));
     const slots = await page.locator(".distantGalaxy").evaluateAll((nodes) =>
       nodes.map((el) => {
         const style = (el as HTMLElement).style;
         const label = el.getAttribute("aria-label") || "";
-        return { label, left: style.left, top: style.top };
+        // Horizontal slot is the --galaxy-x custom property; vertical is `top`.
+        return { label, x: style.getPropertyValue("--galaxy-x").trim(), top: style.top };
       })
     );
-    expect(slots.length).toBeGreaterThan(0);
-    // Active BIP-54 must not appear among distant galaxies.
-    expect(slots.every((s) => !/bip-?54/i.test(s.label))).toBeTruthy();
+    const withIds = slots.map((s) => ({ ...s, id: idByTitle.get(/^Travel to (.+?): /.exec(s.label)?.[1] || "") }));
+    expect(withIds.length).toBeGreaterThan(0);
+    expect(withIds.every((s) => s.id), JSON.stringify(withIds)).toBeTruthy();
+    // Active BIP54 must not appear among distant galaxies.
+    expect(withIds.some((s) => s.id === "bip54")).toBe(false);
     let matched = 0;
-    for (const slot of slots) {
-      const match = Object.entries(CANONICAL_DISTANT_SLOTS).find(
-        ([id]) =>
-          slot.label.toLowerCase().includes(id.replace("bip", "bip-")) ||
-          slot.label.toLowerCase().includes(id)
-      );
-      if (!match) continue;
+    for (const slot of withIds) {
+      const pose = CANONICAL_DISTANT_SLOTS[slot.id!];
+      if (!pose) continue;
       matched += 1;
-      const [, pose] = match;
-      expect(slot.left).toBe(`${pose.x}%`);
-      expect(slot.top).toBe(`${pose.y}%`);
+      expect(slot.x, slot.id).toBe(`${pose.x}%`);
+      expect(slot.top, slot.id).toBe(`${pose.y}%`);
     }
-    expect(matched).toBeGreaterThan(0);
+    expect(matched).toBe(withIds.length);
 
-    // Travel: click another distant galaxy.
-    const target = page.locator(".distantGalaxy").first();
-    await target.click();
-    await expect
-      .poll(async () => page.url(), { timeout: 20_000 })
-      .not.toMatch(/\/bip\/54\/?$/);
+    // Travel: click the BIP110 galaxy by identity and land on its route.
+    const bip110Title = catalog.items.find((p) => p.id === "bip110")!.title;
+    await page.locator(".distantGalaxy", { has: page.getByText(bip110Title, { exact: true }) }).click();
+    await expect.poll(async () => new URL(page.url()).pathname, { timeout: 20_000 }).toBe("/bip/110");
   });
 
   for (const vp of VIEWPORTS) {

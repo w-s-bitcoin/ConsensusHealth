@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { fetchStanceHistoryPage } from "../api/stanceHistory";
 import { buildXProfileUrl, formatFollowerLabel, normalizeXHandle } from "../utils/xProfile";
 import { STANCE_COLORS, STANCE_LABELS } from "../utils/stanceColors";
+import { stanceColors, stanceLabels, UNSET_STANCE_COLOR } from "../config/proposalPresentation";
 
 type StanceKey = "against" | "neutral" | "approve";
 
@@ -91,7 +92,32 @@ const STANCE_TEXT_COLOR: Record<StanceKey, string> = {
   neutral: "#ffffff",
   approve: STANCE_COLORS.approve,
 };
-const UNSET_TEXT_COLOR = "#9ca3af";
+const UNSET_TEXT_COLOR = UNSET_STANCE_COLOR;
+
+type StatsPresentation = {
+  STANCE: Record<StanceKey, { label: string; color: string }>;
+  STANCE_TEXT_COLOR: Record<StanceKey, string>;
+};
+
+type PresentationProposal = { id?: string; bipNumber?: number | null } | null | undefined;
+
+/** Per-proposal stance labels/colours. BIP (and no proposal) = the module defaults above. */
+function buildStatsPresentation(proposal: PresentationProposal): StatsPresentation {
+  if (!proposal || typeof proposal.bipNumber === "number") return { STANCE, STANCE_TEXT_COLOR };
+  const labels = stanceLabels(proposal);
+  const base = stanceColors(proposal, "base");
+  const word = stanceColors(proposal, "word");
+  return {
+    STANCE: {
+      against: { label: labels.against, color: base.against },
+      neutral: { label: labels.neutral, color: base.neutral },
+      approve: { label: labels.approve, color: base.approve },
+    },
+    STANCE_TEXT_COLOR: word,
+  };
+}
+
+const StatsPresentationContext = React.createContext<StatsPresentation>({ STANCE, STANCE_TEXT_COLOR });
 
 function Card({
   title,
@@ -195,6 +221,7 @@ function stanceWordStyle(color: string): React.CSSProperties {
 
 /** Compact flow row: "from -> to" (colored words) with its count. */
 function FlowRow({ f, last }: { f: FlowItem; last?: boolean }) {
+  const { STANCE, STANCE_TEXT_COLOR } = React.useContext(StatsPresentationContext);
   const fromLabel = f.from ? STANCE[f.from].label : "Unset";
   const fromColor = f.from ? STANCE_TEXT_COLOR[f.from] : UNSET_TEXT_COLOR;
   return (
@@ -322,13 +349,18 @@ export function StatisticsCards({
   data,
   apiBase = "",
   proposalId = "bip110",
+  proposal = null,
   onRetryHistory,
 }: {
   data: StatisticsData;
   apiBase?: string;
   proposalId?: string;
+  /** Active proposal; topics get their own stance wording and a white middle answer. */
+  proposal?: PresentationProposal;
   onRetryHistory?: () => void;
 }) {
+  const presentation = buildStatsPresentation(proposal);
+  const { STANCE, STANCE_TEXT_COLOR } = presentation;
   const total = data.totalUsersWithStance;
   const stanceSegments = (["against", "neutral", "approve"] as const).map((k) => ({
     value: data.counts[k],
@@ -367,6 +399,7 @@ export function StatisticsCards({
   const rightFlows = sortedTopFlows.slice(flowsPerColumn);
 
   return (
+    <StatsPresentationContext.Provider value={presentation}>
     <div style={{ display: "grid", gap: 14 }}>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
         <Card title="Stance distribution" subtitle="Counts + %">
@@ -621,6 +654,7 @@ export function StatisticsCards({
         </div>
       </Card>
     </div>
+    </StatsPresentationContext.Provider>
   );
 }
 
@@ -719,6 +753,7 @@ function StanceHistoryRecentList({
   initialHasMore: boolean;
   resetKey: string;
 }) {
+  const { STANCE, STANCE_TEXT_COLOR } = React.useContext(StatsPresentationContext);
   const [items, setItems] = useState<HistoryChangeItem[]>(initialItems);
   const [nextCursor, setNextCursor] = useState<string | null>(initialCursor);
   const [hasMore, setHasMore] = useState(Boolean(initialHasMore));

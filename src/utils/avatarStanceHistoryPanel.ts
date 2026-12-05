@@ -38,7 +38,8 @@ export function formatHistoryMonthYear(iso: string): string {
 /** Build newest-first panel content from API history + current stance fallback. */
 export function buildHistoryPanelView(
   events: AvatarStanceHistoryEvent[],
-  currentStanceFallback: unknown
+  currentStanceFallback: unknown,
+  labels: Record<StanceKey, string> = STANCE_LABELS
 ): HistoryPanelView {
   const timeline = [...events]
     .map((e) => {
@@ -46,7 +47,7 @@ export function buildHistoryPanelView(
       if (!stance) return null;
       return {
         stance,
-        label: STANCE_LABELS[stance],
+        label: labels[stance],
         dateLabel: formatHistoryMonthYear(e.changed_at),
         provenance: provenanceLabel(e.changed_by),
         previous: e.previous_stance,
@@ -65,7 +66,7 @@ export function buildHistoryPanelView(
 
   if (onlyInitial) {
     const fromEvent = timeline[0]?.stance ?? normalizeHistoryStance(currentStanceFallback);
-    const currentLabel = fromEvent ? STANCE_LABELS[fromEvent] : "Unknown";
+    const currentLabel = fromEvent ? labels[fromEvent] : "Unknown";
     return { kind: "initial", currentLabel };
   }
 

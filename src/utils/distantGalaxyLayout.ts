@@ -11,12 +11,14 @@ export type DistantGalaxyPose = {
   rotate: number;
 };
 
-/** Canonical row-major slots for the four known BIPs (percent of viewport). */
+/** Canonical row-major slots for the known galaxies (percent of viewport). */
 export const CANONICAL_DISTANT_SLOTS: Record<string, DistantGalaxyPose> = {
   bip110: { x: 7, y: 17, scale: 0.72, rotate: -3.2 }, // top-left
   bip54: { x: 93, y: 17, scale: 0.68, rotate: 2.4 }, // top-right
   bip448: { x: 7, y: 36, scale: 0.7, rotate: 4.1 }, // second row, left
   bip460: { x: 93, y: 36, scale: 0.66, rotate: -2.8 }, // second row, right
+  // Non-BIP landing topic: third row, left. Added without moving the four BIP slots.
+  "quantum-freeze": { x: 7, y: 55, scale: 0.7, rotate: -1.6 },
 };
 
 /** Extra row-major slots for future BIPs; canonical slots never move. */

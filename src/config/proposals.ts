@@ -10,9 +10,14 @@ export type ProposalId = string;
 
 export type ProposalStatus = "final" | "ongoing" | "draft";
 
+/** A numbered BIP, or an open question / topic with no BIP number. */
+export type ProposalKind = "bip" | "topic";
+
 export type ProposalConfig = {
   id: ProposalId;
-  bipNumber: number;
+  /** BIP number, or null for a non-BIP topic. */
+  bipNumber: number | null;
+  kind: ProposalKind;
   shortName: string;
   title: string;
   description: string;
@@ -25,7 +30,20 @@ export type ProposalConfig = {
   emptyMessage: string;
 };
 
+/**
+ * BIP110 compatibility identity. Keep "bip110" permanently: it selects the
+ * BIP110-only seed accounts, the legacy /api/me `stance` field and the legacy
+ * bare-array /api/community shape. It is NOT the homepage landing galaxy.
+ */
 export const DEFAULT_PROPOSAL_ID: ProposalId = "bip110";
+
+/** Galaxy shown on `/` and for unknown routes. Frontend-only; never sent to the server as a default. */
+export const LANDING_PROPOSAL_ID: ProposalId = "quantum-freeze";
+
+/** Allowed shape for non-BIP topic ids/slugs (mirrors the server pattern). */
+export const TOPIC_ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/;
+
+export const TOPIC_PATH_PREFIX = "/topic/";
 
 const PROPOSAL_GITHUB_URLS: Record<string, string> = {
   bip54: "https://github.com/bitcoin/bips/blob/master/bip-0054.md",
@@ -59,12 +77,28 @@ export function isOngoingProposal(proposal: { status?: unknown } | null | undefi
 /** Offline / pre-fetch fallback — keep in sync with server seed catalog. */
 export const FALLBACK_PROPOSALS: ProposalConfig[] = [
   {
+    id: "quantum-freeze",
+    bipNumber: null,
+    kind: "topic",
+    shortName: "Coin freeze",
+    title: "Coin freeze",
+    description: "Freeze coins to prevent quantum theft?",
+    order: 0,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-blue",
+    visualTheme: getTheme("nebula-blue"),
+    emptyMessage: "No answers yet. Be the first to answer this question.",
+  },
+  {
     id: "bip110",
     bipNumber: 110,
+    kind: "bip",
     shortName: "BIP110",
     title: "BIP-110",
     description: "Reduced Data Temporary Softfork",
-    order: 0,
+    order: 1,
     enabled: true,
     adminOnly: false,
     status: "final",
@@ -75,10 +109,11 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
   {
     id: "bip54",
     bipNumber: 54,
+    kind: "bip",
     shortName: "BIP54",
     title: "BIP-54",
     description: "Consensus Cleanup — fixes long-standing consensus vulnerabilities",
-    order: 1,
+    order: 2,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -89,11 +124,12 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
   {
     id: "bip448",
     bipNumber: 448,
+    kind: "bip",
     shortName: "BIP448",
     title: "BIP-448",
     description:
       "Taproot-native rebindable transactions and covenant building blocks for scalable payment protocols",
-    order: 2,
+    order: 3,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -104,11 +140,12 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
   {
     id: "bip460",
     bipNumber: 460,
+    kind: "bip",
     shortName: "BIP460",
     title: "BIP-460",
     description:
       "Cross-Input Signature Aggregation — improves transaction efficiency and can strengthen privacy by aggregating signatures across inputs",
-    order: 3,
+    order: 4,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -124,7 +161,9 @@ export const PROPOSALS = FALLBACK_PROPOSALS;
 export type ProposalApiItem = {
   id: string;
   slug?: string;
-  bip_number: number;
+  /** null for a non-BIP topic (older servers may send 0). */
+  bip_number: number | null;
+  kind?: string;
   short_name: string;
   title: string;
   description: string;
@@ -137,9 +176,13 @@ export type ProposalApiItem = {
 
 export function mapApiProposal(item: ProposalApiItem): ProposalConfig {
   const themeKey = resolveThemeKey(item.theme_key);
+  const rawNumber = item.bip_number == null ? NaN : Number(item.bip_number);
+  // A missing / zero / non-finite number means "no BIP number" — never route a topic as /bip/0.
+  const bipNumber = Number.isFinite(rawNumber) && rawNumber > 0 ? Math.trunc(rawNumber) : null;
   return {
     id: String(item.id),
-    bipNumber: Number(item.bip_number) || 0,
+    bipNumber,
+    kind: bipNumber == null ? "topic" : "bip",
     shortName: String(item.short_name || item.title || item.id),
     title: String(item.title || item.short_name || item.id),
     description: String(item.description || ""),
@@ -163,7 +206,21 @@ export function getProposalById(id: unknown, catalog: ProposalConfig[] = FALLBAC
 export function getProposalByBipNumber(n: unknown, catalog: ProposalConfig[] = FALLBACK_PROPOSALS): ProposalConfig | null {
   const num = Number(n);
   if (!Number.isFinite(num)) return null;
-  return catalog.find((p) => p.bipNumber === Math.trunc(num)) ?? null;
+  const want = Math.trunc(num);
+  return catalog.find((p) => typeof p.bipNumber === "number" && p.bipNumber === want) ?? null;
+}
+
+/** Exact topic id/slug lookup (non-BIP proposals only). */
+export function getTopicBySlug(slug: unknown, catalog: ProposalConfig[] = FALLBACK_PROPOSALS): ProposalConfig | null {
+  const key = String(slug ?? "")
+    .trim()
+    .toLowerCase();
+  if (!TOPIC_ID_PATTERN.test(key)) return null;
+  return catalog.find((p) => p.id === key && p.bipNumber == null) ?? null;
+}
+
+export function isTopicProposal(proposal: { bipNumber?: number | null } | null | undefined): boolean {
+  return Boolean(proposal) && proposal?.bipNumber == null;
 }
 
 export function resolveProposalId(
@@ -171,10 +228,15 @@ export function resolveProposalId(
   catalog: ProposalConfig[] = FALLBACK_PROPOSALS,
   fallback: ProposalId = DEFAULT_PROPOSAL_ID
 ): ProposalId {
-  const s = String(raw ?? "")
+  const normalized = String(raw ?? "")
     .trim()
-    .toLowerCase()
-    .replace(/^bip-?/, "");
+    .toLowerCase();
+  if (!normalized) return fallback;
+  if (TOPIC_ID_PATTERN.test(normalized)) {
+    const exact = getProposalById(normalized, catalog);
+    if (exact) return exact.id;
+  }
+  const s = normalized.replace(/^bip-?/, "");
   if (!s) return fallback;
   const asId = getProposalById(`bip${s}`, catalog);
   if (asId) return asId.id;
@@ -224,24 +286,62 @@ export function adjacentProposals(
   return { prev, next, current };
 }
 
+/**
+ * Landing galaxy for `/` and unknown routes: the landing topic when it is in the
+ * accessible catalog, else the first accessible proposal, else BIP110.
+ * Never inferred from catalog order alone.
+ */
+export function resolveLandingProposalId(catalog: ProposalConfig[] = FALLBACK_PROPOSALS): ProposalId {
+  const list = listEnabledProposals(catalog);
+  if (list.some((p) => p.id === LANDING_PROPOSAL_ID)) return LANDING_PROPOSAL_ID;
+  return list[0]?.id || DEFAULT_PROPOSAL_ID;
+}
+
+/** Canonical path: `/bip/:n` for BIPs, `/topic/:slug` for topics. */
 export function proposalPath(id: ProposalId, catalog: ProposalConfig[] = FALLBACK_PROPOSALS): string {
   const p = getProposalById(id, catalog);
-  return `/bip/${p?.bipNumber ?? 110}`;
+  if (p && typeof p.bipNumber === "number") return `/bip/${p.bipNumber}`;
+  if (p) return `${TOPIC_PATH_PREFIX}${p.id}`;
+  return "/";
+}
+
+function normalizePathname(pathname: string): string {
+  return String(pathname || "").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
 }
 
 /**
- * Parse `/bip/:n` deep links. Returns `null` for `/` (Consensus Overview).
- * Unknown non-BIP paths still fall back to DEFAULT_PROPOSAL_ID for legacy callers.
+ * Strict proposal route recognition: returns the proposal id for `/bip/:n` or
+ * `/topic/:slug` only when it names an enabled catalog entry; otherwise null.
+ * Unlike parseProposalFromPathname this never falls back.
+ */
+export function recognizeProposalPath(
+  pathname: string,
+  catalog: ProposalConfig[] = FALLBACK_PROPOSALS
+): ProposalId | null {
+  const path = normalizePathname(pathname);
+  const list = listEnabledProposals(catalog);
+  const bip = path.match(/^\/bip\/(\d{1,6})$/i);
+  if (bip) {
+    const hit = getProposalByBipNumber(bip[1], list);
+    return hit ? hit.id : null;
+  }
+  if (path.toLowerCase().startsWith(TOPIC_PATH_PREFIX)) {
+    const hit = getTopicBySlug(path.slice(TOPIC_PATH_PREFIX.length), list);
+    return hit ? hit.id : null;
+  }
+  return null;
+}
+
+/**
+ * Galaxy for a pathname. `/`, unknown paths, `/bip/<unknown>` and
+ * `/topic/<unknown>` all resolve to the landing galaxy. Overview, info pages
+ * and `/name-the-fork` are detected by their own helpers before this is used.
  */
 export function parseProposalFromPathname(
   pathname: string,
   catalog: ProposalConfig[] = FALLBACK_PROPOSALS
-): ProposalId | null {
-  const path = String(pathname || "").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
-  if (path === "/" || path === "") return null;
-  const m = path.match(/\/bip\/(\d+)/i);
-  if (m) return resolveProposalId(m[1], catalog);
-  return DEFAULT_PROPOSAL_ID;
+): ProposalId {
+  return recognizeProposalPath(pathname, catalog) ?? resolveLandingProposalId(catalog);
 }
 
 export function statisticsActionLabel(proposal: { status?: unknown; title?: string } | null | undefined): string {
@@ -261,6 +361,8 @@ export function statisticsModalCopy(proposal: { status?: unknown; title?: string
   }
   return {
     heading: `${title} Statistics`,
-    subtitle: "Current positions · ongoing proposal",
+    subtitle: isTopicProposal(proposal as { bipNumber?: number | null })
+      ? "Current answers · open question"
+      : "Current positions · ongoing proposal",
   };
 }

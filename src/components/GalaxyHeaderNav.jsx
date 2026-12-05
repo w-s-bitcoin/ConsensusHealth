@@ -6,6 +6,8 @@ import {
   isFinalProposal,
   isOngoingProposal,
 } from "../config/proposals";
+import { getProposalPresentation } from "../config/proposalPresentation";
+import { ProposalContextDetails } from "./ProposalContextDetails";
 
 function proposalStatusLabel(proposal) {
   if (!proposal) return "";
@@ -18,7 +20,7 @@ function proposalStatusLabel(proposal) {
 const OVERVIEW_OPTION_INDEX = 0;
 
 /**
- * Centered BIP dropdown — sole galaxy navigation control.
+ * Centered proposal/topic dropdown — sole galaxy navigation control.
  * Includes an "All proposals" entry to return to Consensus Overview.
  */
 export function GalaxyHeaderNav({
@@ -32,6 +34,8 @@ export function GalaxyHeaderNav({
   const current = getProposalById(proposalId, list) || list[0];
   const theme = current?.visualTheme;
   const proposalUrl = proposalGithubUrl(current?.id);
+  const presentation = getProposalPresentation(current);
+  const isTopic = presentation.kind === "topic";
   const isFinalSnapshot = isFinalProposal(current);
   const optionCount = list.length + 1;
 
@@ -206,7 +210,30 @@ export function GalaxyHeaderNav({
           </button>
           <div className="galaxyHeaderNav__descRow">
             <span className="galaxyHeaderNav__description">{current.description}</span>
-            {proposalUrl ? (
+            {isTopic ? (
+              <details className="galaxyHeaderNav__topicInfo">
+                <summary
+                  className="galaxyHeaderNav__github galaxyHeaderNav__topicInfoToggle"
+                  aria-label={`About this question: ${current.title}`}
+                  title="About this question"
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <path
+                      fill="currentColor"
+                      d="M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Zm0 1.3a5.2 5.2 0 1 0 0 10.4A5.2 5.2 0 0 0 8 2.8Zm.75 4.45v4.25h-1.5V7.25h1.5ZM8 4.5a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8Z"
+                    />
+                  </svg>
+                </summary>
+                <div className="galaxyHeaderNav__topicInfoPanel">
+                  <ProposalContextDetails
+                    presentation={presentation}
+                    idPrefix={`${listboxId}-topic`}
+                    collapsible={false}
+                    summaryLabel="About this question"
+                  />
+                </div>
+              </details>
+            ) : proposalUrl ? (
               <a
                 className="galaxyHeaderNav__github"
                 href={proposalUrl}
@@ -232,7 +259,7 @@ export function GalaxyHeaderNav({
             id={listboxId}
             className="galaxyHeaderNav__listbox"
             role="listbox"
-            aria-label="Consensus proposals"
+            aria-label="Proposals and questions"
             tabIndex={-1}
           >
             <li role="presentation" className="galaxyHeaderNav__overviewOption">

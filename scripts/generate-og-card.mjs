@@ -51,7 +51,7 @@ const html = `<!doctype html>
   ctx.fillText('Consensus Health', 360, 290);
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '500 28px Segoe UI, Helvetica, Arial, sans-serif';
-  ctx.fillText('BIP galaxies of public Bitcoin stances', 360, 350);
+  ctx.fillText('Galaxies of public Bitcoin stances', 360, 350);
   const accent = ctx.createLinearGradient(360, 0, 780, 0);
   accent.addColorStop(0, 'rgba(248,113,113,0)');
   accent.addColorStop(0.5, '#93c5fd');

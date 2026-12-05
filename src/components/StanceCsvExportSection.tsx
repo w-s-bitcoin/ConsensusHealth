@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { stanceLabels } from "../config/proposalPresentation";
 
 type StanceExportKey = "against" | "neutral" | "approve";
 
@@ -71,7 +72,15 @@ const exportButtonStyle: React.CSSProperties = {
   width: "100%",
 };
 
-export function StanceCsvExportSection({ proposalId = "bip110" }: { proposalId?: string }) {
+export function StanceCsvExportSection({
+  proposalId = "bip110",
+  proposal = null,
+}: {
+  proposalId?: string;
+  proposal?: { id?: string; bipNumber?: number | null } | null;
+}) {
+  // BIPs keep "Download Against CSV" etc.; topics name their own answers.
+  const labels = proposal && proposal.bipNumber == null ? stanceLabels(proposal) : null;
   const [downloading, setDownloading] = useState<StanceExportKey | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -131,7 +140,11 @@ export function StanceCsvExportSection({ proposalId = "bip110" }: { proposalId?:
                 cursor: isDownloading ? "not-allowed" : "pointer",
               }}
             >
-              {isDownloading ? "Downloading..." : EXPORT_ROUTES[stance].label}
+              {isDownloading
+                ? "Downloading..."
+                : labels
+                  ? `Download “${labels[stance]}” CSV`
+                  : EXPORT_ROUTES[stance].label}
             </button>
           );
         })}

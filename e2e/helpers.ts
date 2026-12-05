@@ -17,7 +17,14 @@ export function e2eHandleForUser(e2eUserKey: string): string {
   return buildE2EMockHandle(e2eUserKey);
 }
 
-export type StanceUiLabel = "Neutral" | "Against" | "Approve";
+export type StanceUiLabel =
+  | "Neutral"
+  | "Against"
+  | "Approve"
+  // Non-BIP topic wording (quantum-freeze).
+  | "No — don't freeze"
+  | "Don't know"
+  | "Yes — freeze";
 
 export async function apiJson(
   request: APIRequestContext,
@@ -286,7 +293,9 @@ export async function mockOAuthLogin(
 }
 
 export function stanceChoiceDialog(page: Page) {
-  return page.getByRole("dialog").filter({ has: page.getByRole("group", { name: "Stance options" }) });
+  return page
+    .getByRole("dialog")
+    .filter({ has: page.getByRole("group", { name: /^(Stance options|Answer options)$/ }) });
 }
 
 export async function dismissDisclosureIfPresent(page: Page) {
@@ -312,7 +321,9 @@ export async function ensureStanceChoiceDialogOpen(page: Page) {
   }
 
   const openBtn = page
-    .getByRole("button", { name: /Choose position|Neutral|Against|Approve|Change your position/i })
+    .getByRole("button", {
+      name: /Choose position|Neutral|Against|Approve|Change your position|Don't know|^No$|^Yes$/i,
+    })
     .first();
   await expect
     .poll(

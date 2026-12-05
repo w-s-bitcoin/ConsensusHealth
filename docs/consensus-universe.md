@@ -4,11 +4,26 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 
 ## Canonical data model
 
-- `user_proposal_stances` and `user_proposal_stance_history` are **authoritative** for every BIP, including BIP110.
+- `user_proposal_stances` and `user_proposal_stance_history` are **authoritative** for every proposal — numbered BIPs (including BIP110) and non-BIP topics such as `quantum-freeze`.
 - `community_users.stance`, `stance_history`, and `stance_events` are BIP110 **compatibility mirrors only**.
 - After migration `2026-07-consensus-universe-v1`, user-visible reads must not use legacy stance columns/tables.
 - Dual-write: every BIP110 stance change updates canonical tables first, then mirrors legacy tables in the **same transaction**. If the mirror fails, the whole write rolls back.
 - Legacy mirrors may be removed later once all consumers and operational scripts use proposal tables only.
+
+## Proposals vs. topics
+
+- A row in `proposals` is either a numbered **BIP** (`bip_number` set) or a non-BIP **topic** / open question (`bip_number IS NULL`). Never invent a BIP number for a topic.
+- `bip_number` is nullable (`ALTER TABLE proposals ALTER COLUMN bip_number DROP NOT NULL`, idempotent and metadata-only, run inside the locked boot transaction). `UNIQUE` still holds for numbered rows; any number of topics may be `NULL`.
+- `GET /api/proposals` returns `bip_number: null` and `kind: "topic"` for topics (`kind: "bip"` otherwise), ordered by `display_order, bip_number NULLS LAST, id`.
+- Topic ids are lowercase slugs matching `^[a-z][a-z0-9-]{1,63}$`. Resolvers match an exact topic id first, then the legacy BIP forms (`bip110`, `110`, `BIP-110`). A number can never resolve to a topic.
+- Routes: BIPs live at `/bip/:n`, topics at `/topic/:slug`. The overview is at `/overview`.
+- Stance values stay `against` / `neutral` / `approve` for every row. Topic-specific wording and colours (for `quantum-freeze`: No — don't freeze / Don't know / Yes — freeze, with a white middle answer) live only in `src/config/proposalPresentation.ts`; BIPs keep Against / Neutral / Approve and their existing colours.
+
+## `DEFAULT_PROPOSAL_ID` vs. the landing galaxy
+
+- `DEFAULT_PROPOSAL_ID` is the **BIP110 compatibility identity** and must stay `"bip110"` on server and client. It gates the legacy mirror writes, the BIP110-only seed union, the legacy bare-array `/api/community` response, the legacy `/api/me.stance` field, and the default for API callers that omit `proposal`. Server code uses the explicit alias `BIP110_COMPAT_PROPOSAL_ID` at those gates.
+- The homepage (`/`) shows `LANDING_PROPOSAL_ID` (`quantum-freeze`), a **frontend-only** concept in `src/config/proposals.ts`. `/`, unknown paths, `/bip/<unknown>` and `/topic/<unknown>` resolve to the landing galaxy (or the first accessible proposal if it is unavailable). The server never reads the landing id.
+- Never point `DEFAULT_PROPOSAL_ID` at the landing topic: mirror writes and seed unions would move to the wrong galaxy.
 
 ## Migration behavior
 
@@ -26,6 +41,7 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 - Version is recorded in `schema_migrations` only after every required step succeeds.
 - Catalog sync (`proposals` upsert) is idempotent and runs on every boot.
 - One-time BIP110 stance/history backfill runs only when the version is not yet recorded.
+- **Do not bump `CONSENSUS_UNIVERSE_MIGRATION_VERSION` for catalog-only or additive schema changes.** A new version string re-runs the BIP110 backfill against live data. Put idempotent DDL (like the `bip_number` change) outside the version-gated branch.
 - Stance backfill uses `ON CONFLICT DO NOTHING` and never overwrites a newer canonical stance with an older legacy value.
 - History backfill stores `legacy_stance_history_id` and uses `ON CONFLICT DO NOTHING` against a unique index on that column.
 - Failure → `ROLLBACK` + client release + rethrow. No partial commit of that migration transaction.
@@ -40,22 +56,26 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 ## BIP110 seed accounts
 
 - Seed accounts are associated with BIP110 at the **query layer** via a clearly scoped `UNION` for graph/CSV.
-- Seeds are **not** copied into BIP54/BIP448 and do not create duplicate `community_users` rows.
+- Seeds are **not** copied into BIP54/BIP448/BIP460 or any topic, and do not create duplicate `community_users` rows. Topics always start empty.
 
 ## Adding another proposal
 
-1. Add a seed entry in `server/src/proposalCatalog.ts` (`PROPOSAL_SEEDS`) with `adminOnly`, `themeKey`, copy, and display order.
-2. If needed, add an approved theme in `src/config/proposalThemes.ts` (`nebula-red` | `nebula-cyan` | `nebula-violet` | `nebula-yellow` or a new validated key). Never apply raw DB CSS.
-3. Deploy; boot migration syncs the `proposals` table. No new proposal-specific API routes should normally be required.
-4. Access policy comes from `admin_only` / `enabled` on the proposal row (seed sync re-applies known seed values on boot).
-5. Confirm seed policy: only BIP110 unions static seed JSON; new galaxies start empty (no seeds).
+1. Add a seed entry in `server/src/proposalCatalog.ts` (`PROPOSAL_SEEDS`) with `adminOnly`, `themeKey`, copy, and display order. For a non-BIP topic set `bipNumber: null` and use a slug id.
+2. Mirror it in `FALLBACK_PROPOSALS` (`src/config/proposals.ts`); a unit test compares both lists.
+3. If needed, add an approved theme in `src/config/proposalThemes.ts` and the server `isValidThemeKey` (`nebula-red` | `nebula-cyan` | `nebula-violet` | `nebula-yellow` | `nebula-blue` or a new validated key). Never apply raw DB CSS.
+4. For a topic, add its wording/context in `src/config/proposalPresentation.ts` (otherwise a neutral No / Don't know / Yes default is used).
+5. Deploy; boot migration syncs the `proposals` table. No new proposal-specific API routes should normally be required.
+6. Access policy comes from `admin_only` / `enabled` on the proposal row (seed sync re-applies known seed values on boot).
+7. Confirm seed policy: only BIP110 unions static seed JSON; new galaxies start empty (no seeds).
 
-Frontend navigation, adjacent wrapping, distant galaxies, header labels, URL parsing, and themes derive from `/api/proposals` (accessible catalog). Invalid URLs fall back to BIP110 / first accessible proposal.
+Frontend navigation, adjacent wrapping, distant galaxies, header labels, URL parsing, and themes derive from `/api/proposals` (accessible catalog). Invalid URLs fall back to the landing galaxy (`quantum-freeze`), else the first accessible proposal.
 
 ## Staging and rollback
 
 - Prefer a **copied database** on a temporary Render service before production.
 - Safe code rollback: redeploy previous commit / check out `main`. Does not destroy recorded positions.
+- Older code against a database that already has the topic row: boots normally (its sync upserts only its own four BIP seeds and leaves the topic untouched). It lists the topic in `/api/proposals` but cannot open it, and `/` shows the overview again. No data is lost. To hide the topic after such a rollback (owner-authorized, non-destructive): `UPDATE proposals SET enabled = FALSE WHERE id = 'quantum-freeze';` — recorded answers are kept, and redeploying newer code re-enables it.
+- **Never delete a `proposals` row**: `ON DELETE CASCADE` removes every recorded answer for it. Re-adding `NOT NULL` to `bip_number` is neither needed nor possible while a topic row exists.
 - Destructive data rollback: dropping `user_proposal_*` tables **destroys** BIP54/BIP448 positions and canonical BIP110 history. Do **not** drop after collecting production positions.
 
 ## Local integration tests

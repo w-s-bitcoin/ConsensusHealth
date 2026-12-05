@@ -281,7 +281,7 @@ button:focus-visible {
     gap: 6px;
   }
 
-  .appHeader__brand > div:first-child {
+  .appHeader__brandText {
     font-size: 14px !important;
     letter-spacing: 0 !important;
     white-space: nowrap;
@@ -386,6 +386,23 @@ button:focus-visible {
   .galaxyHeaderNav__github svg {
     width: 12px;
     height: 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .appHeader {
+    grid-template-areas:
+      "brand brand search"
+      "controls controls controls"
+      "center center center";
+  }
+
+  .appHeader__controls {
+    justify-self: end;
+  }
+
+  .appHeader__search.is-open {
+    grid-row: 4;
   }
 }
 
@@ -521,6 +538,10 @@ button:focus-visible {
 .stanceSeg--green {
   color: #7fb894;
 }
+/* Topic middle answer ("Don't know") is white, unlike the BIP grey Neutral chip. */
+.stanceSeg--white {
+  color: #ffffff;
+}
 
 /* Active: full stance color, colored surface + border, and the only glow. */
 .stanceSeg--red.is-active {
@@ -540,6 +561,15 @@ button:focus-visible {
     0 0 0 1px rgba(156, 163, 175, 0.32),
     0 0 14px rgba(156, 163, 175, 0.42),
     0 0 22px rgba(156, 163, 175, 0.26);
+}
+.stanceSeg--white.is-active {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgb(255, 255, 255);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.32),
+    0 0 14px rgba(255, 255, 255, 0.36),
+    0 0 22px rgba(255, 255, 255, 0.2);
 }
 .stanceSeg--green.is-active {
   color: #fff;
@@ -676,6 +706,64 @@ button:focus-visible {
 
 .stanceChoiceCard__about .stanceChoiceCard__github {
   margin-top: 10px;
+}
+
+/* Expandable context for non-BIP topics (stance card + header info panel). */
+.proposalContext {
+  text-align: left;
+}
+.proposalContext__summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.86);
+  list-style-position: inside;
+}
+.proposalContext__summary:focus-visible {
+  outline: 2px solid rgba(147, 197, 253, 0.9);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.proposalContext__body {
+  margin-top: 8px;
+}
+.proposalContext__scope {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 600;
+  color: rgba(241, 245, 249, 0.95);
+}
+.proposalContext__block + .proposalContext__block {
+  margin-top: 8px;
+}
+.proposalContext__heading {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(191, 219, 254, 0.92);
+}
+.proposalContext__text {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 500;
+  color: rgba(226, 232, 240, 0.8);
+  overflow-wrap: anywhere;
+}
+.proposalContext__sources {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.proposalContext__sources a {
+  color: rgba(147, 197, 253, 0.95);
+  overflow-wrap: anywhere;
 }
 
 .stanceChoiceCard__accent {
@@ -1968,6 +2056,46 @@ html[data-browser="firefox"] .stanceGlow {
   background: rgba(255, 255, 255, 0.08);
   outline: none;
   transform: translateY(-1px);
+}
+
+/* Topic info disclosure (replaces the GitHub link for non-BIP questions).
+   Deliberately NOT positioned: the panel anchors to the centred header block
+   (.galaxyHeaderNav__closed), not to the off-centre icon, so it cannot run off
+   the right edge on narrow screens. */
+.galaxyHeaderNav__topicInfo {
+  display: inline-flex;
+}
+.galaxyHeaderNav__topicInfoToggle {
+  cursor: pointer;
+  list-style: none;
+}
+.galaxyHeaderNav__topicInfoToggle::-webkit-details-marker {
+  display: none;
+}
+.galaxyHeaderNav__topicInfoToggle svg {
+  width: 14px;
+  height: 14px;
+}
+.galaxyHeaderNav__topicInfoPanel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(380px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: min(60vh, 460px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(10, 16, 30, 0.94);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  text-align: left;
+}
+.galaxyHeaderNav__topicInfoPanel .proposalContext__summary {
+  margin: 0;
 }
 
 .galaxyHeaderNav__descRow {

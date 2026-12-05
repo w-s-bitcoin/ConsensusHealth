@@ -1,5 +1,6 @@
 /**
- * Consensus Overview route + catalog helpers (public landing on `/`).
+ * Consensus Overview route + catalog helpers. The overview lives at `/overview`;
+ * `/` opens the landing galaxy.
  */
 
 import {
@@ -10,13 +11,14 @@ import {
   type ProposalId,
 } from "../config/proposals";
 import { strictNormalizedStance } from "./stanceChoice";
-import { STANCE_COLORS, STANCE_LABELS, type StanceKey } from "./stanceColors";
+import { type StanceKey } from "./stanceColors";
+import { stanceColor, stanceLabel } from "../config/proposalPresentation";
 
-export const OVERVIEW_PATH = "/";
+export const OVERVIEW_PATH = "/overview";
 
 export function isOverviewPath(pathname: string): boolean {
   const path = String(pathname || "").split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
-  return path === "/" || path === "";
+  return path.toLowerCase() === OVERVIEW_PATH;
 }
 
 /** Ongoing public proposals for the overview primary section (catalog order). */
@@ -125,7 +127,7 @@ export function buildStanceStarKeys(
 
 export function overviewHeading(ongoingCount: number): string {
   const n = Math.max(0, Math.trunc(Number(ongoingCount) || 0));
-  const noun = n === 1 ? "proposal" : "proposals";
+  const noun = n === 1 ? "topic" : "topics";
   return `ACTIVE CONSENSUS — ${n} ongoing ${noun}`;
 }
 
@@ -147,6 +149,8 @@ export function resolveOverviewPersonalStance(input: {
   authenticated: boolean;
   completed: boolean;
   rawStance: unknown;
+  /** Card proposal; topics show their own answer wording and a white middle answer. */
+  proposal?: { id?: unknown; bipNumber?: number | null } | null;
 }): OverviewPersonalStanceView {
   if (!input.authenticated) {
     return {
@@ -159,9 +163,8 @@ export function resolveOverviewPersonalStance(input: {
   }
   const stance = strictNormalizedStance(input.rawStance);
   if (stance) {
-    const valueLabel = STANCE_LABELS[stance];
-    const valueColor =
-      stance === "neutral" ? "rgba(226, 232, 240, 0.92)" : STANCE_COLORS[stance];
+    const valueLabel = stanceLabel(input.proposal ?? null, stance);
+    const valueColor = stanceColor(input.proposal ?? null, stance, "overviewValue");
     return {
       kind: "chosen",
       text: `Your stance: ${valueLabel}`,

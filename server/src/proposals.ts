@@ -12,6 +12,7 @@ import {
   CONSENSUS_UNIVERSE_MIGRATION_VERSION,
   DEFAULT_PROPOSAL_ID,
   listEnabledProposalSeeds,
+  proposalKind,
   resolveProposalId,
   resolveProposalStatus,
   tryResolveProposalId,
@@ -24,6 +25,7 @@ import { canAccessAdminOnlyProposal } from "./proposalAccessPolicy.js";
 import { ensureStanceExplanationTable } from "./stanceExplanations.js";
 
 export {
+  BIP110_COMPAT_PROPOSAL_ID,
   DEFAULT_PROPOSAL_ID,
   getProposalById,
   getProposalByBipNumber,
@@ -115,7 +117,7 @@ async function ensureSchemaObjects(client: PoolClient): Promise<void> {
     CREATE TABLE IF NOT EXISTS proposals (
       id TEXT PRIMARY KEY,
       slug TEXT NOT NULL UNIQUE,
-      bip_number INTEGER NOT NULL UNIQUE,
+      bip_number INTEGER UNIQUE,
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       display_order INTEGER NOT NULL DEFAULT 0,
@@ -128,6 +130,9 @@ async function ensureSchemaObjects(client: PoolClient): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
   `);
+  // Non-BIP topics have no BIP number. Idempotent, metadata-only; UNIQUE still
+  // allows any number of NULLs. Deliberately outside the version-gated backfill.
+  await client.query(`ALTER TABLE proposals ALTER COLUMN bip_number DROP NOT NULL`);
   await client.query(`ALTER TABLE proposals ADD COLUMN IF NOT EXISTS admin_only BOOLEAN NOT NULL DEFAULT TRUE`);
   await client.query(`ALTER TABLE proposals ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ongoing'`);
   await client.query(`ALTER TABLE proposals ADD COLUMN IF NOT EXISTS theme_key TEXT NOT NULL DEFAULT 'nebula-red'`);
@@ -350,7 +355,7 @@ export async function loadAccessibleProposals(
       admin_only, status, theme_key, empty_message
     FROM proposals
     WHERE enabled = TRUE
-    ORDER BY display_order ASC, bip_number ASC
+    ORDER BY display_order ASC, bip_number ASC NULLS LAST, id ASC
     `
   );
   const items: PublicProposalDto[] = [];
@@ -360,10 +365,13 @@ export async function loadAccessibleProposals(
     const themeKey = isValidThemeKey(r.theme_key) ? r.theme_key : "nebula-red";
     const seed = listEnabledProposalSeeds().find((p) => p.id === String(r.id));
     const status = resolveProposalStatus(r.status ?? seed?.status);
+    const bipNumberRaw = r.bip_number == null ? null : Number(r.bip_number);
+    const bipNumber = bipNumberRaw != null && Number.isFinite(bipNumberRaw) ? bipNumberRaw : null;
     items.push({
       id: String(r.id),
       slug: String(r.slug || r.id),
-      bip_number: Number(r.bip_number) || 0,
+      bip_number: bipNumber,
+      kind: proposalKind({ bipNumber }),
       short_name: String(r.name || r.id),
       title: String(r.name || r.id),
       description: String(r.description || ""),

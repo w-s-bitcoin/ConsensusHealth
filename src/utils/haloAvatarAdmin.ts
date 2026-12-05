@@ -1,6 +1,7 @@
 /** Authorization and stance helpers for the admin halo avatar download. */
 
 import { STANCE_COLORS, type StanceKey } from "./stanceColors.js";
+import { stanceColor } from "../config/proposalPresentation.js";
 
 /**
  * Kill switch for the Account-menu “Download Halo Avatar” feature.
@@ -42,8 +43,13 @@ export function normalizeHaloStance(value: unknown): StanceKey {
   return "neutral";
 }
 
-export function haloColorForStance(stance: StanceKey): string {
-  return STANCE_COLORS[stance];
+/** Halo ring colour. BIPs (or no proposal) keep STANCE_COLORS; topics get a white middle answer. */
+export function haloColorForStance(
+  stance: StanceKey,
+  proposal: { id?: unknown; bipNumber?: number | null } | null = null
+): string {
+  if (!proposal) return STANCE_COLORS[stance];
+  return stanceColor(proposal, stance, "base");
 }
 
 /**
