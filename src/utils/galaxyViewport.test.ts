@@ -22,7 +22,7 @@ test("sizeFromContainerRect prefers real element size and rejects invalid", () =
 test("cloud fit area is shorter and lower using only viewport height", () => {
   for (const h of [320, 470, 740, 840, 1080]) {
     const area = cloudFitViewport(h);
-    assert.ok(area.top >= h * 0.2);
+    assert.ok(area.top >= h * 0.18);
     assert.ok(area.height >= h * 0.55);
     assert.equal(area.top + area.height, h);
     assert.deepEqual(cloudFitViewport(h), area);

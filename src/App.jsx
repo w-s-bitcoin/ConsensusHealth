@@ -63,6 +63,7 @@ import {
   statisticsModalCopy,
 } from "./config/proposals";
 import { computeSelectionDisplacement as computeLocalSelectionDisplacement } from "./utils/selectionDisplacement";
+import { SelectionTransitions } from "./utils/selectionTransitions";
 import {
   stanceColor as presentationStanceColor,
   stanceLabel,
@@ -3490,13 +3491,34 @@ export default function App() {
   selectedHandleRef.current = selectedHandle;
 
   // --- Selection highlight FX (enlarge selected + push neighbors into orbit) ---
-  function restoreSelectionDisplacementImmediate() {
+  // A SelectionTransitions controller owns one incoming layer (the selection) and
+  // any outgoing layers (previous selections still shrinking), so switching is
+  // smooth in both directions. `fx.handle/node/scale/u/targetScale/displaced`
+  // mirror the incoming layer for the draw pass and fit freeze.
+  function selectionTransitions() {
     const fx = selectionFxRef.current;
-    for (const d of fx.displaced) {
-      d.node.x = d.ox;
-      d.node.y = d.oy;
+    if (!fx.tr) fx.tr = new SelectionTransitions();
+    return fx.tr;
+  }
+
+  function syncSelectionFxMirror() {
+    const fx = selectionFxRef.current;
+    const tr = selectionTransitions();
+    const inc = tr.incoming;
+    fx.handle = inc ? inc.node.handle : null;
+    fx.node = inc ? inc.node : null;
+    fx.u = inc ? inc.u : 0;
+    fx.targetScale = inc ? inc.targetScale : 1;
+    fx.scale = inc ? tr.scaleOf(inc.node) : 1;
+    fx.displaced = inc ? inc.displaced : [];
+  }
+
+  function cancelSelectionFxFrame() {
+    const fx = selectionFxRef.current;
+    if (fx.rafId) {
+      cancelAnimationFrame(fx.rafId);
+      fx.rafId = 0;
     }
-    fx.displaced = [];
   }
 
   // Selected avatar grows to `targetSide`; neighbours are pushed locally so no
@@ -3512,144 +3534,102 @@ export default function App() {
     });
   }
 
-  function applySelectionU(u) {
-    const fx = selectionFxRef.current;
-    for (const d of fx.displaced) {
-      d.node.x = d.ox + d.dx * u;
-      d.node.y = d.oy + d.dy * u;
-    }
-    fx.u = u;
-    fx.scale = 1 + (fx.targetScale - 1) * u;
+  /** Target scale + displacement for `node` (called with base positions in place). */
+  function selectionLayerBuilder(node) {
+    return () => {
+      const nodes = nodesRef.current || [];
+      const fit = fitRef.current?.scale || 1;
+      const shortSide = Math.min(w || 800, h || 600);
+      const selectedTarget = sparseSelectedTargetSide(nodes.length, shortSide, fit, SELECTED_TARGET_SIDE);
+      return {
+        targetScale: Math.max(1, selectedTarget / Math.max(1, node.side || 1)),
+        displaced: computeSelectionDisplacement(node, selectedTarget),
+      };
+    };
+  }
+
+  function selectionTiming() {
+    // Size-aware durations (selectionMotion) use on-screen px, so pass the view scale.
+    return {
+      growMs: SELECTED_FX_GROW_MS,
+      shrinkMs: SELECTED_FX_SHRINK_MS,
+      worldToScreen: viewRef.current?.scale || 1,
+    };
   }
 
   function selectionFxTick() {
     const fx = selectionFxRef.current;
-    const now = performance.now();
-    const t = fx.dur > 0 ? clamp((now - fx.startAt) / fx.dur, 0, 1) : 1;
-    const eased = 1 - (1 - t) ** 3; // ease-out cubic
-    applySelectionU(fx.fromU + (fx.toU - fx.fromU) * eased);
+    fx.rafId = 0;
+    const tr = selectionTransitions();
+    tr.tick(performance.now());
+    syncSelectionFxMirror();
     drawRef.current();
-    if (t >= 1) {
-      fx.rafId = 0;
-      if (fx.toU <= 0) {
-        restoreSelectionDisplacementImmediate();
-        fx.handle = null;
-        fx.node = null;
-        fx.scale = 1;
-        fx.u = 0;
-        drawRef.current();
-      }
-      return;
-    }
-    fx.rafId = requestAnimationFrame(selectionFxTick);
+    // Stop scheduling as soon as every layer has settled (no idle animation work).
+    if (tr.animating) fx.rafId = requestAnimationFrame(selectionFxTick);
   }
 
-  function animateSelectionTo(toU, durMs) {
+  function ensureSelectionFxRunning() {
     const fx = selectionFxRef.current;
-    if (fx.rafId) cancelAnimationFrame(fx.rafId);
-    fx.fromU = fx.u;
-    fx.toU = toU;
-    fx.dur = durMs;
-    fx.startAt = performance.now();
-    fx.rafId = requestAnimationFrame(selectionFxTick);
+    if (!fx.rafId && selectionTransitions().animating) {
+      fx.rafId = requestAnimationFrame(selectionFxTick);
+    }
   }
 
   function beginSelectionGrow(node) {
-    const fx = selectionFxRef.current;
-    const sameNode = Boolean(fx.handle) && fx.node === node;
-    if (fx.rafId) {
-      cancelAnimationFrame(fx.rafId);
-      fx.rafId = 0;
-    }
-    // ALWAYS return every displaced node to its base position before recomputing,
-    // so offsets are measured from the true layout. Reselecting the same avatar
-    // mid-shrink (or mid-grow) previously recomputed from partly displaced
-    // positions and accumulated drift.
-    restoreSelectionDisplacementImmediate();
-    if (!sameNode) {
-      // Switching selection (or first selection): start the new ring from rest.
-      fx.u = 0;
-      fx.scale = 1;
-    }
-    fx.handle = node.handle;
-    fx.node = node;
-    const nodes = nodesRef.current || [];
-    const fit = fitRef.current?.scale || 1;
-    const shortSide = Math.min(w || 800, h || 600);
-    const selectedTarget = sparseSelectedTargetSide(nodes.length, shortSide, fit, SELECTED_TARGET_SIDE);
-    fx.targetScale = Math.max(1, selectedTarget / Math.max(1, node.side || 1));
-    fx.displaced = computeSelectionDisplacement(node, selectedTarget);
-    // Same avatar: resume from the current progress so there is no visual jump
-    // (the recomputed offsets are identical because they come from base positions).
-    if (sameNode && fx.u > 0) applySelectionU(fx.u);
-    animateSelectionTo(1, SELECTED_FX_GROW_MS);
+    // Switching keeps the previous avatar as a shrinking layer (no snap); clicking
+    // an avatar that is still shrinking promotes it from its current size. New
+    // offsets are always computed from base positions (no drift).
+    selectionTransitions().select(node, performance.now(), selectionTiming(), selectionLayerBuilder(node));
+    syncSelectionFxMirror();
+    ensureSelectionFxRunning();
   }
 
   // Re-apply the highlight after the layout rebuilds or resizes (common on mobile
   // where the viewport/address bar changes `w`/`h`, which rebuilds the node array
   // and would otherwise drop the enlarge + neighbor orbit). Idempotent: restores
   // any prior displacement first, then recomputes against the current nodes and
-  // snaps straight to the grown state (no re-pop).
+  // snaps straight to the grown state (no re-pop). Outgoing layers belong to the
+  // old node objects and are dropped here.
   function reapplySelectionFxAfterLayout() {
-    const fx = selectionFxRef.current;
-    if (fx.rafId) {
-      cancelAnimationFrame(fx.rafId);
-      fx.rafId = 0;
-    }
-    restoreSelectionDisplacementImmediate();
+    cancelSelectionFxFrame();
+    const tr = selectionTransitions();
+    tr.clear();
+    syncSelectionFxMirror();
     const handle = selectedHandleRef.current;
-    if (!handle) {
-      fx.handle = null;
-      fx.node = null;
-      fx.u = 0;
-      fx.scale = 1;
-      return;
-    }
+    if (!handle) return;
     if (layoutSettlingRef.current || historyPlaybackRef.current?.active) {
       // Keep `selectedHandle`; the next layout-complete/resize pass re-applies.
       return;
     }
     const nodes = nodesRef.current || [];
     const node = nodes.find((n) => normalizeHandle(n.handle) === normalizeHandle(handle));
-    if (!node) {
-      fx.handle = null;
-      fx.node = null;
-      fx.u = 0;
-      fx.scale = 1;
-      return;
-    }
-    fx.handle = node.handle;
-    fx.node = node;
-    const fit = fitRef.current?.scale || 1;
-    const shortSide = Math.min(w || 800, h || 600);
-    const selectedTarget = sparseSelectedTargetSide(nodes.length, shortSide, fit, SELECTED_TARGET_SIDE);
-    fx.targetScale = Math.max(1, selectedTarget / Math.max(1, node.side || 1));
-    fx.displaced = computeSelectionDisplacement(node, selectedTarget);
-    applySelectionU(1);
+    if (!node) return;
+    tr.select(node, performance.now(), selectionTiming(), selectionLayerBuilder(node));
+    tr.settleIncoming();
+    syncSelectionFxMirror();
     drawRef.current();
   }
 
   function beginSelectionShrink() {
-    const fx = selectionFxRef.current;
-    if (!fx.handle) return;
-    animateSelectionTo(0, SELECTED_FX_SHRINK_MS);
+    const tr = selectionTransitions();
+    if (!tr.incoming) return;
+    tr.deselect(performance.now(), selectionTiming());
+    syncSelectionFxMirror();
+    ensureSelectionFxRunning();
   }
 
   function clearSelectionFxImmediate() {
-    const fx = selectionFxRef.current;
-    if (fx.rafId) {
-      cancelAnimationFrame(fx.rafId);
-      fx.rafId = 0;
-    }
-    if (fx.handle || fx.displaced.length) {
-      restoreSelectionDisplacementImmediate();
-      fx.handle = null;
-      fx.node = null;
-      fx.u = 0;
-      fx.scale = 1;
+    cancelSelectionFxFrame();
+    const tr = selectionTransitions();
+    if (tr.active) {
+      tr.clear();
+      syncSelectionFxMirror();
       drawRef.current();
     }
   }
+
+  // Never leave a selection animation frame scheduled after unmount.
+  useEffect(() => () => cancelSelectionFxFrame(), []);
 
   useEffect(() => {
     // Avoid fighting the playback/settle animations for node positions.
@@ -5780,7 +5760,9 @@ export default function App() {
       return false;
     };
 
-    const selectionFxActive = selectionFxRef.current.handle != null;
+    // Includes outgoing (shrinking) layers after a switch or deselect.
+    const selectionFxActive =
+      selectionFxRef.current.handle != null || Boolean(selectionFxRef.current.tr?.active);
     const ftEarly = filterTransitionRef.current;
     const filterMotionActive = Boolean(
       ftEarly.active || ftEarly.exiting.length || ftEarly.entering.size
@@ -6151,12 +6133,20 @@ export default function App() {
     };
     const selFx = selectionFxRef.current;
     const adminSelFxOn = selFx.handle != null;
+    // Previously selected avatars still shrinking back after a switch/deselect.
+    const shrinkingScale = new Map(
+      (selFx.tr ? selFx.tr.shrinkingNodes() : []).map(({ node, scale }) => [node, scale])
+    );
+    const shrinking = [];
     for (const n of nodes) {
       if (!playbackShowsWorldNode(n)) continue;
       if (!introShowsWorldNode(n)) continue;
       if (curSelected && n.handle === curSelected) {
         // Selected node always draws (it may be enlarged well past the cull box).
         selected.push(n);
+      } else if (shrinkingScale.has(n)) {
+        // Drawn above neighbours at its current (shrinking) size; always drawn.
+        shrinking.push(n);
       } else if (curHover && n.handle === curHover.handle) {
         if (isVisible(n, hoverScale)) hovered.push(n);
       } else if (isVisible(n, 1)) {
@@ -6165,6 +6155,10 @@ export default function App() {
     }
     for (const n of base) drawNode(n, 1, false);
     for (const n of hovered) drawNode(n, hoverScale, true);
+    for (const n of shrinking) {
+      const sc = shrinkingScale.get(n) || 1;
+      drawNode(n, curHover && n.handle === curHover.handle ? Math.max(sc, hoverScale) : sc, false);
+    }
     for (const n of selected) {
       const useFx = adminSelFxOn && normalizeHandle(n.handle) === normalizeHandle(selFx.handle);
       drawNode(n, useFx ? selFx.scale : selectedScale, true);
