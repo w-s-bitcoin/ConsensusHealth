@@ -50,6 +50,24 @@ for (const width of [390, 900]) {
     const avatars = () => page.evaluate(() => (window as unknown as { __cloudAvatars: { x: number; y: number }[] }).__cloudAvatars || []);
     await expect.poll(camera).toHaveLength(4);
     await expect.poll(async () => (await avatars()).length).toBeGreaterThanOrEqual(2);
+    // Startup (catalog, session, initial layout/fit) can still adjust the camera for a
+    // few hundred ms on a slow runner — before any click. Take the baseline only once
+    // the camera has been unchanged for 600 ms; every check below stays EXACT.
+    let settledCam = JSON.stringify(await camera());
+    let settledSince = Date.now();
+    await expect
+      .poll(
+        async () => {
+          const now = JSON.stringify(await camera());
+          if (now !== settledCam) {
+            settledCam = now;
+            settledSince = Date.now();
+          }
+          return Date.now() - settledSince;
+        },
+        { timeout: 15_000, intervals: [50] }
+      )
+      .toBeGreaterThanOrEqual(600);
     const baseline = await camera();
     const canvas = page.locator('canvas[style*="touch-action: none"]');
     const canvasBox = await canvas.boundingBox();
