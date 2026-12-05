@@ -19,10 +19,19 @@ test("selection easing is bounded, monotonic, and gentle at both ends", () => {
 });
 
 test("larger size changes get longer animations, with a short upper bound", () => {
-  assert.equal(selectionDuration(280, 0), 280);
+  assert.equal(selectionDuration(280, 0), 224);
   assert.ok(selectionDuration(280, 100) > selectionDuration(280, 20));
-  assert.equal(selectionDuration(280, 1000), 560);
+  assert.equal(selectionDuration(280, 1000), 448);
   assert.ok(selectionDuration(240, 100) < selectionDuration(280, 100));
+});
+
+test("growth and shrink are both 20% shorter, including large and interrupted changes", () => {
+  for (const baseMs of [280, 240]) {
+    for (const sizeChange of [0, 10, 60, 180, 1000]) {
+      const previousDuration = Math.min(560, baseMs + sizeChange * 1.6);
+      assert.equal(selectionDuration(baseMs, sizeChange), previousDuration * 0.8);
+    }
+  }
 });
 
 test("a tiny avatar growing by 180px does not jump on its first frame", () => {

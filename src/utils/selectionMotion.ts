@@ -4,7 +4,7 @@ export function selectionEase(progress: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Give large on-screen size changes more time without making selection sluggish. */
+/** Keep size-aware timing, shortened 20% for snappier growth and shrink. */
 export function selectionDuration(baseMs: number, sizeChangePx: number): number {
-  return Math.min(560, baseMs + Math.max(0, sizeChangePx) * 1.6);
+  return Math.min(560, baseMs + Math.max(0, sizeChangePx) * 1.6) * 0.8;
 }

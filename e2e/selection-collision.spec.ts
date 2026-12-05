@@ -192,7 +192,7 @@ test("small avatar enlargement starts gently and grows smoothly", async ({ page 
   expect(Math.max(...early.map((s) => (s.width - target.w) / growth))).toBeLessThan(0.3);
   const at20 = samples.find((s) => s.width >= target.w + growth * 0.2)!;
   const at80 = samples.find((s) => s.width >= target.w + growth * 0.8)!;
-  expect(at80.time - at20.time).toBeGreaterThanOrEqual(120);
+  expect(at80.time - at20.time).toBeGreaterThanOrEqual(100);
   for (let i = 1; i < samples.length; i++) {
     expect(samples[i]!.width).toBeGreaterThanOrEqual(samples[i - 1]!.width - 0.5);
     expect(samples[i]!.width).toBeLessThanOrEqual(finalWidth + 0.5);
