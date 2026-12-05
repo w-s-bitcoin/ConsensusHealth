@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { CANONICAL_DISTANT_SLOTS } from "../src/utils/distantGalaxyLayout";
 import {
   alternateTestClientIp,
@@ -703,30 +704,116 @@ test.describe("10 — keyboard / focus / reduced motion", () => {
   });
 });
 
-test.describe("10b — Name the Fork easter egg", () => {
-  test("discovery star appears on BIP galaxies and opens /name-the-fork", async ({ page }) => {
-    await page.goto("/bip/54");
-    await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
-    const star = page.getByRole("button", { name: "Discover a hidden galaxy" });
-    await expect(star).toBeVisible({ timeout: 30_000 });
-    await star.focus();
-    await expect(star).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/name-the-fork/, { timeout: 15_000 });
-    await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
-      timeout: 30_000,
+test.describe("10b — Name the PoW change fork page retired", () => {
+  const NTF_REQUESTS = /\/api\/name-the-fork/;
+
+  /** Fail the test if the retired page triggers any fork-name poll/vote traffic. */
+  function watchForkRequests(page: Page) {
+    const seen: string[] = [];
+    page.on("request", (req) => {
+      if (NTF_REQUESTS.test(new URL(req.url()).pathname)) seen.push(`${req.method()} ${req.url()}`);
     });
-    await expect(page.getByRole("button", { name: "Return to consensus" })).toBeVisible();
+    return seen;
+  }
+
+  async function expectLandingGalaxy(page: Page) {
+    await expect(page.locator(".galaxyHeaderNav__current")).toHaveText("Coin freeze", { timeout: 30_000 });
+    expect(new URL(page.url()).pathname).toBe("/");
+    await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toHaveCount(0);
+    await expect(page.getByText("Hidden galaxy")).toHaveCount(0);
+    await expect(page).not.toHaveTitle(/Name the PoW change fork/);
+  }
+
+  for (const vp of [
+    { name: "phone", width: 390, height: 844 },
+    { name: "1280", width: 1280, height: 800 },
+  ]) {
+    test(`no discovery star at ${vp.name}; ordinary and side galaxies remain`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      for (const path of ["/", "/bip/54"]) {
+        await page.goto(path);
+        await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+        await expect(page.locator(".distantGalaxy").first()).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "Discover a hidden galaxy" })).toHaveCount(0);
+        await expect(page.locator(".hiddenGalaxyStar")).toHaveCount(0);
+      }
+      if (vp.name === "phone") await page.screenshot({ path: testInfo.outputPath("clean-background-390.png") });
+    });
+  }
+
+  for (const variant of ["/name-the-fork", "/name-the-fork/", "/NAME-THE-FORK"]) {
+    test(`direct ${variant} resolves to the landing galaxy (query/hash kept, no fork traffic)`, async ({ page }) => {
+      const forkRequests = watchForkRequests(page);
+      await page.goto(`${variant}?ref=old#keep`);
+      await expectLandingGalaxy(page);
+      const url = new URL(page.url());
+      expect(url.search).toBe("?ref=old");
+      expect(url.hash).toBe("#keep");
+      await page.reload();
+      await expectLandingGalaxy(page);
+      expect(forkRequests, "no fork-name poll/vote requests").toEqual([]);
+    });
+  }
+
+  test("browser history cannot resurrect the page (cross-document and same-document)", async ({ page }) => {
+    const forkRequests = watchForkRequests(page);
+    // Cross-document: an old history entry that loads /name-the-fork.
+    await page.goto("/bip/54");
+    await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+    await page.goto("/name-the-fork");
+    await expectLandingGalaxy(page);
+    await page.goto("/bip/110");
+    await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
     await page.goBack();
-    await expect(page).toHaveURL(/\/bip\/54/, { timeout: 15_000 });
+    await expectLandingGalaxy(page);
+    await page.goForward();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/bip/110");
+    // Same-document popstate onto an old pushState entry.
+    await page.evaluate(() => {
+      window.history.pushState({ nameTheFork: true }, "", "/name-the-fork");
+      window.history.pushState(null, "", "/bip/54");
+    });
+    await page.goBack();
+    await expectLandingGalaxy(page);
+    expect(forkRequests).toEqual([]);
   });
 
-  // The stance-lists view is intentionally parked in App.jsx (`void applyStanceListsView`)
-  // and has no Options control; keep fork-discovery coverage in the supported
-  // alternate galaxy view (equal-size avatars) instead.
-  test("Options offer the supported views; discovery star works in the normal galaxy view", async ({
-    page,
-  }) => {
+  test("a stale pending fork vote cannot mount the page or submit after login", async ({ page }) => {
+    const forkRequests = watchForkRequests(page);
+    await page.goto("/");
+    await page.evaluate(() => sessionStorage.setItem("ch_ntf_pending_vote", "seed_bdash"));
+    await mockOAuthLogin(page, { e2eUser: "ntf_retired_pending", path: "/" });
+    await expectLandingGalaxy(page);
+    expect(await page.evaluate(() => sessionStorage.getItem("ch_ntf_pending_vote"))).toBeNull();
+    expect(forkRequests, "no automatic fork vote").toEqual([]);
+  });
+
+  test("an old login return to /name-the-fork lands on the main galaxy", async ({ page, context }) => {
+    const attempt = "3f2b8c1e-9a4d-4e2b-8f1a-0c9d8e7f6a5b";
+    await page.goto("/");
+    await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+    await context.addCookies([{ name: "consensushealth_login_return", value: attempt, url: new URL(page.url()).origin }]);
+    await page.evaluate((id) => {
+      sessionStorage.setItem(
+        "consensushealth:loginReturn:v2",
+        JSON.stringify({
+          v: 2,
+          ts: Date.now(),
+          attemptId: id,
+          returnPath: "/name-the-fork",
+          routeKind: "nameTheFork",
+          proposalId: null,
+          accounts: [],
+          selectedHandle: null,
+        })
+      );
+    }, attempt);
+    await page.goto("/");
+    await expectLandingGalaxy(page);
+    expect(await page.evaluate(() => sessionStorage.getItem("consensushealth:loginReturn:v2"))).toBeNull();
+  });
+
+  test("Options still offer the supported views; equal-size hides then restores side galaxies", async ({ page }) => {
     await page.goto("/bip/54");
     await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "Options" }).click();
@@ -734,137 +821,28 @@ test.describe("10b — Name the Fork easter egg", () => {
       await expect(page.getByLabel(label)).toBeVisible();
     }
     await expect(page.getByLabel("Stance lists view")).toHaveCount(0);
-    // Equal-size mode: the galaxy chrome deliberately hides distant galaxies
-    // (ConsensusUniverseChrome showDistantGalaxies={!equalAvatarSizeEnabled}).
     await page.getByLabel("Equal avatar size").check();
     await expect(page.getByText(/Equal-size avatars packed to fill the screen/i)).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".distantGalaxy")).toHaveCount(0);
-    // Back to the normal galaxy view, close Options (the star hides while menus are open).
     await page.getByLabel("Equal avatar size").uncheck();
-    await expect(page.getByText(/Size of avatars is proportional to number of followers/i)).toBeVisible({
-      timeout: 15_000,
-    });
     await page.getByRole("button", { name: "Options" }).click();
-    await expect(page.getByLabel("Equal avatar size")).toHaveCount(0);
     await expect(page.locator(".distantGalaxy").first()).toBeVisible({ timeout: 15_000 });
-    const star = page.getByRole("button", { name: "Discover a hidden galaxy" });
-    await expect(star).toBeVisible({ timeout: 15_000 });
-    await star.click();
-    await expect(page).toHaveURL(/\/name-the-fork/, { timeout: 15_000 });
-    await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
-      timeout: 30_000,
-    });
-  });
-
-  test("reduced motion navigates without travel overlay delay", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.goto("/bip/54");
-    await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
-    const star = page.getByRole("button", { name: "Discover a hidden galaxy" });
-    await expect(star).toBeVisible({ timeout: 30_000 });
-    const started = Date.now();
-    await star.click();
-    await expect(page).toHaveURL(/\/name-the-fork/, { timeout: 5_000 });
-    expect(Date.now() - started).toBeLessThan(500);
-    await expect(page.locator(".nameTheForkTravel.is-active")).toHaveCount(0);
-  });
-
-  for (const vp of [
-    { name: "320", width: 320, height: 640 },
-    { name: "375", width: 375, height: 667 },
-    { name: "landscape-short", width: 667, height: 320 },
-  ] as const) {
-    test(`Name the PoW change fork usable at ${vp.name} (${vp.width}x${vp.height})`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.goto("/name-the-fork");
-      await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(page.getByRole("button", { name: "Return to consensus" })).toBeVisible();
-      await expect(page.getByRole("list", { name: "Ranked name candidates" })).toBeVisible();
-
-      const overflow = await page.evaluate(() => {
-        const root = document.documentElement;
-        const body = document.body;
-        return {
-          scrollWidth: Math.max(root.scrollWidth, body.scrollWidth),
-          clientWidth: root.clientWidth,
-        };
-      });
-      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
-
-      await page.getByRole("button", { name: "Suggest a name" }).click();
-      const input = page.getByLabel(/Custom name/i);
-      await expect(input).toBeVisible();
-      await input.scrollIntoViewIfNeeded();
-      await expect(input).toBeInViewport();
-      await expect(page.getByRole("button", { name: /Submit for review|Sign in with X/i })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Return to consensus" })).toBeInViewport();
-      await expect(page.locator(".nameTheFork__shell")).toBeVisible();
-      await expect(page.getByRole("button", { name: /^Vote$/ })).toHaveCount(0);
-    });
-  }
-
-  test("popup login on /name-the-fork refreshes authenticated poll state", async ({ page }) => {
-    await mockOAuthLogin(page, { e2eUser: "ntf_login", path: "/name-the-fork" });
-    await expect(page).toHaveURL(/\/name-the-fork/);
-    await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(page.getByText(/Tap a name below to cast your vote/i)).toBeVisible();
-  });
-
-  test("one-click vote, change, remove, custom pending, and current-vote noop", async ({ page }) => {
-    const voteUser = `ntfv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    await mockOAuthLogin(page, { e2eUser: voteUser, path: "/name-the-fork" });
-    await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(page.getByRole("button", { name: /^Vote$/ })).toHaveCount(0);
-
-    await page.getByRole("button", { name: "Vote for Bdash", exact: true }).click();
-    await expect(page.getByText("Vote recorded.")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText(/Your vote:\s*Bdash$/i)).toBeVisible();
-
-    await page.getByRole("button", { name: "Vote for Bdash", exact: true }).click();
-    await expect(page.getByText("This is your current vote.")).toBeVisible({ timeout: 10_000 });
-
-    await page.getByRole("button", { name: "Vote for BcashJr" }).click();
-    await expect(page.getByText("Vote changed.")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText(/Your vote:\s*BcashJr/i)).toBeVisible();
-
-    await page.getByRole("button", { name: "Remove vote" }).click();
-    await page.getByRole("button", { name: "Confirm remove" }).click();
-    await expect(page.getByText("Vote removed.")).toBeVisible({ timeout: 15_000 });
-
-    await page.getByRole("button", { name: "Suggest a name" }).click();
-    const unique = `Ntf${Date.now().toString(36).slice(-6)}`;
-    await page.getByLabel(/Custom name/i).fill(unique);
-    await page.getByRole("button", { name: /Submit for review/i }).click();
-    await expect(page.getByText("Suggestion submitted for review.")).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText("Pending review")).toBeVisible();
-    await expect(page.getByText(unique)).toBeVisible();
-    await expect(page.getByRole("button", { name: `Vote for ${unique}` })).toHaveCount(0);
-  });
-
-  test("Name the Fork is absent from Consensus Overview", async ({ page }) => {
-    // The overview moved to /overview; `/` is now the landing galaxy.
-    await page.goto("/overview");
-    await expect(page.getByRole("region", { name: "Consensus Overview" })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole("button", { name: "Discover a hidden galaxy" })).toHaveCount(0);
   });
 
-  test("anonymous can read poll and write is rejected", async ({ page, request }) => {
-    await page.goto("/name-the-fork");
-    await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(page.getByText("BcashJr", { exact: true })).toBeVisible();
-    await expect(page.getByText("BdashJr", { exact: true })).toBeVisible();
-    await expect(page.getByText("Bdash", { exact: true })).toBeVisible();
-    await expect(page.getByText("Bitcoin110")).toBeVisible();
+  test("reduced motion still navigates between proposals without travel delay", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/bip/54");
+    await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+    const t0 = Date.now();
+    await page.locator(".distantGalaxy").first().click();
+    await expect.poll(() => new URL(page.url()).pathname, { timeout: 5_000 }).not.toBe("/bip/54");
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  test("backend fork-name API is preserved and still rejects anonymous writes", async ({ request }) => {
+    const poll = await apiJson(request, "/api/name-the-fork");
+    expect(poll.res.status()).toBe(200);
     const vote = await apiJson(request, "/api/name-the-fork/vote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

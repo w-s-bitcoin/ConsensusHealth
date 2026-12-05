@@ -156,7 +156,7 @@ test("selected-user card keeps the compact left-aligned identity layout", () => 
 test("own stance chooser is available on ongoing proposals; final can manage explanations", () => {
   assert.match(
     appSrc,
-    /canChooseOwnStance =\s*\n?\s*!showOverview &&\s*\n?\s*!showNameTheFork &&\s*\n?\s*me\?\.authenticated === true &&\s*\n?\s*isOngoingProposal\(activeProposal\)/
+    /canChooseOwnStance =\s*\n?\s*!showOverview &&\s*\n?\s*me\?\.authenticated === true &&\s*\n?\s*isOngoingProposal\(activeProposal\)/
   );
   assert.match(appSrc, /canManageOwnExplanation/);
   assert.match(appSrc, /openOwnStanceChoice/);

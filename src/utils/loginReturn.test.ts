@@ -72,11 +72,9 @@ test("recognizeReturnRoute: matching routes", () => {
     path: "/topic/quantum-freeze",
   });
   assert.deepEqual(recognizeReturnRoute("/overview", catalog), { routeKind: "overview", proposalId: null, path: "/overview" });
-  assert.deepEqual(recognizeReturnRoute("/name-the-fork", catalog), {
-    routeKind: "nameTheFork",
-    proposalId: null,
-    path: "/name-the-fork",
-  });
+  // The retired fork-name page is never a restorable return route.
+  assert.equal(recognizeReturnRoute("/name-the-fork", catalog), null);
+  assert.equal(recognizeReturnRoute("/name-the-fork/", catalog), null);
 });
 
 test("recognizeReturnRoute: strict — rejects external, malformed and unknown paths the general parser would map to landing", () => {
@@ -132,6 +130,14 @@ test("validate: mismatched route kind or proposal vs. path is rejected", () => {
     }),
     null
   );
+});
+
+test("validate: an old login return to the retired fork-name page is rejected", () => {
+  const old = { ...snap(), returnPath: "/name-the-fork", routeKind: "nameTheFork", proposalId: null };
+  assert.equal(validateLoginReturnSnapshot(old, { now: NOW, catalog }), null);
+  const s = storageWith(old);
+  assert.equal(consumeLoginReturnSnapshot(s, { now: NOW, catalog }), null);
+  assert.equal(s.getItem(LOGIN_RETURN_KEY_V2), null, "consumed (removed) even though rejected");
 });
 
 test("validate: stale, future, NaN, string and missing timestamps are rejected", () => {

@@ -92,15 +92,10 @@ import {
 import {
   clearPendingNameTheForkVote,
   isNameTheForkPath,
-  NAME_THE_FORK_PATH,
-  NAME_THE_FORK_THEME,
-  NAME_THE_FORK_TITLE,
 } from "./utils/nameTheFork";
 import { scheduleFocusRestore } from "./utils/scheduleFocusRestore";
 import { fetchAccessibleProposals } from "./api/proposals";
 import { ConsensusOverview } from "./components/ConsensusOverview";
-import { HiddenGalaxyStar } from "./components/HiddenGalaxyStar";
-import { NameTheForkGalaxy } from "./components/NameTheForkGalaxy";
 import { usePrefersReducedMotion } from "./hooks/usePrefersReducedMotion";
 import { layoutEqualSizeGrid } from "./utils/equalSizeGrid";
 import { followersForAvatarSize } from "./utils/avatarSize";
@@ -371,6 +366,19 @@ function stanceColor(stance, proposal = null) {
 function stanceHeaderColor(stance, proposal = null) {
   if (stance !== STANCE.AGAINST && stance !== STANCE.APPROVE && stance !== STANCE.NEUTRAL) return "#cbd5e1";
   return presentationStanceColor(proposal, stance, "header");
+}
+
+/**
+ * The hidden "Name the PoW change fork" page is retired. Its old URL (with or
+ * without a trailing slash, any case) is replaced in place by `/` — keeping the
+ * query and hash — so load, reload and back/forward all land on the main
+ * galaxy. Stored poll data and the backend API are untouched.
+ */
+function retireNameTheForkLocation() {
+  if (typeof window === "undefined") return false;
+  if (!isNameTheForkPath(String(window.location.pathname || "").toLowerCase())) return false;
+  window.history.replaceState(null, "", `/${window.location.search}${window.location.hash}`);
+  return true;
 }
 
 function safeSessionStorage() {
@@ -1010,6 +1018,13 @@ export default function App() {
   const searchWrapRef = useRef(null);
   const searchInputRef = useRef(null);
   const [me, setMe] = useState(null);
+  // Retired fork-name page: rewrite its URL to `/` and drop any stale browser-local
+  // pending vote BEFORE any route state (or login return) is read.
+  useState(() => {
+    retireNameTheForkLocation();
+    clearPendingNameTheForkVote();
+    return null;
+  });
   // Popup-blocked OAuth fallback: consume + decide once per page load, BEFORE the
   // initial route state is read, so a genuine return paints its own route first.
   const [bootLoginReturn] = useState(() => {
@@ -1033,13 +1048,6 @@ export default function App() {
   });
   const loginReturnAppliedRef = useRef(bootLoginReturn.applied);
   const [showOverview, setShowOverview] = useState(() => readShowOverviewFromLocation());
-  const [showNameTheFork, setShowNameTheFork] = useState(() =>
-    typeof window !== "undefined" ? isNameTheForkPath(window.location.pathname) : false
-  );
-  const nameTheForkTravelTimerRef = useRef(0);
-  const [nameTheForkTravel, setNameTheForkTravel] = useState(false);
-  const nameTheForkTravelLockRef = useRef(false);
-  const nameTheForkEnteredFromRef = useRef(null);
   const [activeProposalId, setActiveProposalId] = useState(() => readProposalIdFromLocation());
   // Where closing an info page returns to. Default (info page opened directly by URL): the landing galaxy on `/`.
   const resumeAfterInfoRef = useRef(
@@ -1266,7 +1274,7 @@ export default function App() {
       attemptId,
       pathname: window.location.pathname,
       catalog: proposalCatalog,
-      accounts: showOverview || showNameTheFork ? [] : accounts,
+      accounts: showOverview ? [] : accounts,
       selectedHandle: selectedHandle ?? null,
     });
     if (!snap) return null;
@@ -1521,7 +1529,6 @@ export default function App() {
   const meStanceToolbar = toolbarStanceMeta(meStance, activeProposal);
   const canChooseOwnStance =
     !showOverview &&
-    !showNameTheFork &&
     me?.authenticated === true &&
     isOngoingProposal(activeProposal);
   const canManageOwnExplanation =
@@ -1705,7 +1712,7 @@ export default function App() {
   // Auto-prompt once per visit to an ongoing galaxy with no persisted stance.
   // Declared after the close-on-proposal-change effect so open wins in the same commit.
   useEffect(() => {
-    if (showOverview || showNameTheFork) return;
+    if (showOverview) return;
     if (loading) return;
     if (galaxyTravel) return;
     if (!proposalAccessReady) return;
@@ -1727,7 +1734,6 @@ export default function App() {
     setStanceChoiceOpen(true);
   }, [
     showOverview,
-    showNameTheFork,
     loading,
     galaxyTravel,
     proposalAccessReady,
@@ -1783,13 +1789,6 @@ export default function App() {
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    if (showNameTheFork) {
-      document.documentElement.style.setProperty("--galaxy-nebula-from", NAME_THE_FORK_THEME.nebulaFrom);
-      document.documentElement.style.setProperty("--galaxy-nebula-to", NAME_THE_FORK_THEME.nebulaTo);
-      document.documentElement.style.setProperty("--galaxy-accent", NAME_THE_FORK_THEME.accent);
-      document.title = `Consensus Health · ${NAME_THE_FORK_TITLE}`;
-      return;
-    }
     const theme = activeProposal?.visualTheme;
     if (!showOverview && adminGalaxiesEnabled && theme) {
       document.documentElement.style.setProperty("--galaxy-nebula-from", theme.nebulaFrom);
@@ -1802,7 +1801,7 @@ export default function App() {
       document.documentElement.style.removeProperty("--galaxy-accent");
       document.title = showOverview ? "Consensus Health · Overview" : "Consensus Health";
     }
-  }, [adminGalaxiesEnabled, activeProposal, showOverview, showNameTheFork]);
+  }, [adminGalaxiesEnabled, activeProposal, showOverview]);
 
   useEffect(() => {
     historyCacheRef.current?.clear?.();
@@ -2873,7 +2872,7 @@ export default function App() {
   // briefly show seed-only accounts and then expand to the full live set.
   useEffect(() => {
     if (!proposalAccessReady) return undefined;
-    if (showOverview || showNameTheFork) {
+    if (showOverview) {
       setLoading(false);
       setErr("");
       return undefined;
@@ -2930,21 +2929,16 @@ export default function App() {
       dead = true;
       controller.abort();
     };
-  }, [activeProposalId, adminGalaxiesEnabled, proposalAccessReady, proposalCatalog, dataReloadToken, showOverview, showNameTheFork]);
+  }, [activeProposalId, adminGalaxiesEnabled, proposalAccessReady, proposalCatalog, dataReloadToken, showOverview]);
 
   useEffect(() => {
     function onPopState() {
       const info = parseInfoPagePath(window.location.pathname);
       setInfoPagePath(info);
       if (info) return;
-      if (isNameTheForkPath(window.location.pathname)) {
-        setShowNameTheFork(true);
-        setShowOverview(false);
-        setStanceChoiceOpen(false);
-        return;
-      }
-      clearPendingNameTheForkVote();
-      setShowNameTheFork(false);
+      // Back/forward onto an old fork-name history entry: rewrite it to `/` and
+      // show the landing galaxy (the page itself no longer exists).
+      retireNameTheForkLocation();
       if (readShowOverviewFromLocation()) {
         setShowOverview(true);
         setStanceChoiceOpen(false);
@@ -2961,104 +2955,21 @@ export default function App() {
 
   const goToOverview = useCallback(() => {
     if (showOverview) return;
-    if (galaxyTravelLockRef.current || nameTheForkTravelLockRef.current) return;
+    if (galaxyTravelLockRef.current) return;
     setStanceChoiceOpen(false);
     setShowStatsModal(false);
     setSelectedHandle(null);
-    clearPendingNameTheForkVote();
-    setShowNameTheFork(false);
     setShowOverview(true);
     writeOverviewToLocation(false);
   }, [showOverview]);
 
-  const returnFromNameTheFork = useCallback(() => {
-    if (nameTheForkTravelTimerRef.current) {
-      window.clearTimeout(nameTheForkTravelTimerRef.current);
-      nameTheForkTravelTimerRef.current = 0;
-    }
-    nameTheForkTravelLockRef.current = false;
-    clearPendingNameTheForkVote();
-    setShowNameTheFork(false);
-    setNameTheForkTravel(false);
-    if (typeof window !== "undefined" && window.history.length > 1 && nameTheForkEnteredFromRef.current) {
-      window.history.back();
-      return;
-    }
-    setShowOverview(true);
-    writeOverviewToLocation(false);
-  }, []);
-
-  const travelToNameTheFork = useCallback(() => {
-    if (showNameTheFork || showOverview) return;
-    if (galaxyTravelLockRef.current || nameTheForkTravelLockRef.current) return;
-    if (
-      showStatsModal ||
-      showDonateModal ||
-      stanceChoiceOpen ||
-      infoPagePath ||
-      adminOptionsOpen ||
-      profileMenuOpen ||
-      historyPlaybackPlaying
-    ) {
-      return;
-    }
-    nameTheForkTravelLockRef.current = true;
-    nameTheForkEnteredFromRef.current = activeProposalId;
-    setStanceChoiceOpen(false);
-
-    const finish = () => {
-      nameTheForkTravelTimerRef.current = 0;
-      if (typeof window !== "undefined") {
-        const target = `${NAME_THE_FORK_PATH}${window.location.search}${window.location.hash}`;
-        window.history.pushState({ nameTheFork: true }, "", target);
-      }
-      setShowNameTheFork(true);
-      setShowOverview(false);
-      setNameTheForkTravel(false);
-      nameTheForkTravelLockRef.current = false;
-    };
-
-    if (prefersGalaxyReducedMotion) {
-      finish();
-      return;
-    }
-
-    setNameTheForkTravel(true);
-    if (nameTheForkTravelTimerRef.current) {
-      window.clearTimeout(nameTheForkTravelTimerRef.current);
-    }
-    nameTheForkTravelTimerRef.current = window.setTimeout(finish, 650);
-  }, [
-    activeProposalId,
-    adminOptionsOpen,
-    historyPlaybackPlaying,
-    infoPagePath,
-    prefersGalaxyReducedMotion,
-    profileMenuOpen,
-    showDonateModal,
-    showNameTheFork,
-    showOverview,
-    showStatsModal,
-    stanceChoiceOpen,
-  ]);
-
-  useEffect(() => {
-    return () => {
-      if (nameTheForkTravelTimerRef.current) {
-        window.clearTimeout(nameTheForkTravelTimerRef.current);
-        nameTheForkTravelTimerRef.current = 0;
-      }
-      nameTheForkTravelLockRef.current = false;
-    };
-  }, []);
-
   const travelToGalaxy = useCallback((nextId) => {
-    if (!adminGalaxiesEnabled && !showOverview && !showNameTheFork) return;
+    if (!adminGalaxiesEnabled && !showOverview) return;
     const target = normalizeIncomingProposalId(nextId, true, proposalCatalog);
-    if (!showOverview && !showNameTheFork && target === activeProposalId) return;
-    if (galaxyTravelLockRef.current || nameTheForkTravelLockRef.current) return;
+    if (!showOverview && target === activeProposalId) return;
+    if (galaxyTravelLockRef.current) return;
     galaxyTravelLockRef.current = true;
-    const from = showOverview || showNameTheFork ? null : activeProposalId;
+    const from = showOverview ? null : activeProposalId;
     const duration = prefersGalaxyReducedMotion ? 280 : 700;
     const t0 = performance.now();
     setGalaxyTravel({ from, to: target, progress: 0 });
@@ -3070,7 +2981,6 @@ export default function App() {
       if (!midSwapped && p >= 0.45) {
         midSwapped = true;
         setShowOverview(false);
-        setShowNameTheFork(false);
         writeProposalIdToLocation(target, false, proposalCatalog);
         setActiveProposalId(target);
         setSelectedHandle(null);
@@ -3089,7 +2999,7 @@ export default function App() {
       galaxyTravelLockRef.current = false;
       setGalaxyTravel(null);
     };
-  }, [activeProposalId, adminGalaxiesEnabled, prefersGalaxyReducedMotion, proposalCatalog, showNameTheFork, showOverview]);
+  }, [activeProposalId, adminGalaxiesEnabled, prefersGalaxyReducedMotion, proposalCatalog, showOverview]);
 
   useEffect(() => () => {
     if (travelCleanupRef.current) travelCleanupRef.current();
@@ -3478,8 +3388,6 @@ export default function App() {
   const [historyPanel, setHistoryPanel] = useState(null);
   const avatarWarnedHandlesRef = useRef(new Set());
   const avatarHookedRef = useRef(new WeakSet());
-  const starfieldCanvasRef = useRef(null);
-  const starfieldKeyRef = useRef("");
   const stanceZoneCacheRef = useRef(new Map());
   const clusterHaloCacheRef = useRef(new Map());
   const clusterHaloSmoothRef = useRef({});
@@ -4455,32 +4363,6 @@ export default function App() {
   }
 
   // Drawing
-  function getStarfieldCanvas(cw, ch, dpr) {
-    const key = `${cw}x${ch}|${dpr}|${isFirefoxBrowser ? "ff" : "std"}`;
-    if (starfieldCanvasRef.current && starfieldKeyRef.current === key) return starfieldCanvasRef.current;
-    const off = document.createElement("canvas");
-    off.width = Math.floor(cw * dpr);
-    off.height = Math.floor(ch * dpr);
-    const sctx = off.getContext("2d");
-    if (sctx) {
-      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      sctx.clearRect(0, 0, cw, ch);
-      sctx.fillStyle = "rgba(255,255,255,0.4)";
-      const starCount = isFirefoxBrowser ? 48 : 120;
-      for (let i = 0; i < starCount; i++) {
-        const x = (i * 137.5 + 13) % (cw + 2);
-        const y = (i * 97.3 + 17) % (ch + 2);
-        const r = (i % 3 === 0) ? 1 : 0.5;
-        sctx.beginPath();
-        sctx.arc(x, y, r, 0, Math.PI * 2);
-        sctx.fill();
-      }
-    }
-    starfieldCanvasRef.current = off;
-    starfieldKeyRef.current = key;
-    return off;
-  }
-
   // Batches redraw requests to at most one per frame. Use this (instead of
   // calling draw() directly) for events that can fire in large bursts, such as
   // cached avatar images all resolving their `load` handlers at once — and for
@@ -5674,7 +5556,7 @@ export default function App() {
     }
 
     // Fast pan/pinch path: blit a screen-space content snapshot with the pan
-    // delta and redraw only the fixed starfield. No node/halo recompute.
+    // delta. No node/halo recompute or decorative background dots.
     const panLayer = panLayerRef.current;
     const camUser = camRef.current;
     if (
@@ -5688,8 +5570,6 @@ export default function App() {
     ) {
       clearCanvasBitmap(ctx, canvas);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const starfieldFast = getStarfieldCanvas(cw, ch, dpr);
-      if (starfieldFast) ctx.drawImage(starfieldFast, 0, 0, cw, ch);
       const dx = camUser.panX - panLayer.panX;
       const dy = camUser.panY - panLayer.panY;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -5715,13 +5595,8 @@ export default function App() {
     clearCanvasBitmap(ctx, canvas);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Cached starfield (screen space) — skipped when capturing the pan layer.
-    if (!suppressStarfieldRef.current) {
-      const starfield = getStarfieldCanvas(cw, ch, dpr);
-      if (starfield) ctx.drawImage(starfield, 0, 0, cw, ch);
-      if (isPerfDebugEnabled()) {
-        perfSetMs("firstBackgroundPaintMs", perfNowSinceNav());
-      }
+    if (!suppressStarfieldRef.current && isPerfDebugEnabled()) {
+      perfSetMs("firstBackgroundPaintMs", perfNowSinceNav());
     }
     if (isPerfDebugEnabled()) perfInc("fullDrawCalls");
 
@@ -6797,23 +6672,19 @@ export default function App() {
     <div
       style={{
         ...styles.page,
-        ...(showNameTheFork
+        ...(showOverview
           ? {
-              background: `radial-gradient(ellipse 85% 38% at 50% -8%, ${NAME_THE_FORK_THEME.nebulaFrom} 0%, ${NAME_THE_FORK_THEME.nebulaTo} 42%, #000 72%)`,
+              background:
+                "radial-gradient(ellipse 85% 38% at 50% -8%, rgba(30, 41, 59, 0.35) 0%, rgba(2, 6, 23, 0.85) 42%, #000 72%)",
             }
-          : showOverview
+          : adminGalaxiesEnabled && activeProposal?.visualTheme
             ? {
-                background:
-                  "radial-gradient(ellipse 85% 38% at 50% -8%, rgba(30, 41, 59, 0.35) 0%, rgba(2, 6, 23, 0.85) 42%, #000 72%)",
+                background: `radial-gradient(ellipse 85% 38% at 50% -8%, ${activeProposal.visualTheme.nebulaFrom} 0%, ${activeProposal.visualTheme.nebulaTo} 42%, #000 72%)`,
               }
-            : adminGalaxiesEnabled && activeProposal?.visualTheme
-              ? {
-                  background: `radial-gradient(ellipse 85% 38% at 50% -8%, ${activeProposal.visualTheme.nebulaFrom} 0%, ${activeProposal.visualTheme.nebulaTo} 42%, #000 72%)`,
-                }
-              : null),
+            : null),
       }}
       onPointerMove={
-        adminGalaxiesEnabled && !showOverview && !showNameTheFork && !prefersGalaxyReducedMotion
+        adminGalaxiesEnabled && !showOverview && !prefersGalaxyReducedMotion
           ? (e) => {
               if (e.pointerType === "touch") return;
               if (cameraInteractingRef.current) return;
@@ -6900,13 +6771,7 @@ export default function App() {
           )}
         </div>
         <div className="appHeader__center" style={styles.headerCenter}>
-          {showNameTheFork ? (
-            <div className="consensusOverviewHeader">
-              <div className="consensusOverviewHeader__title" style={{ color: NAME_THE_FORK_THEME.accent }}>
-                Hidden galaxy
-              </div>
-            </div>
-          ) : showOverview ? (
+          {showOverview ? (
             <div className="consensusOverviewHeader">
               <div className="consensusOverviewHeader__title">
                 {overviewHeading(listOverviewOngoingProposals(proposalCatalog).length)}
@@ -6925,7 +6790,7 @@ export default function App() {
               />
             </Suspense>
           ) : null}
-          {!showOverview && !showNameTheFork && selectedHandle ? (
+          {!showOverview && selectedHandle ? (
             <div
               className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
               role="status"
@@ -7320,16 +7185,7 @@ export default function App() {
           ref={setCanvasWrapRef}
           style={styles.canvasWrap}
         >
-          {showNameTheFork ? (
-            <NameTheForkGalaxy
-              apiBase={API_BASE}
-              reducedMotion={prefersGalaxyReducedMotion}
-              authenticated={me?.authenticated === true}
-              authBusy={authBusy}
-              onLogin={beginLogin}
-              onReturn={returnFromNameTheFork}
-            />
-          ) : showOverview ? (
+          {showOverview ? (
             <>
               <ConsensusOverview
                 catalog={proposalCatalog}
@@ -7595,10 +7451,9 @@ export default function App() {
               })}
             </div>
           ) : null}
-          {nameTheForkTravel ? <div className="nameTheForkTravel is-active" aria-hidden="true" /> : null}
         </div>
       </div>
-      {!showOverview && !showNameTheFork ? <div style={styles.footerNote}>
+      {!showOverview ? <div style={styles.footerNote}>
         <div style={styles.footerNoteLine}>
           <span>
             {isFinalProposal(activeProposal)
@@ -7620,26 +7475,8 @@ export default function App() {
           <div>Size of avatars is proportional to number of followers.</div>
         )}
       </div> : null}
-      {!showOverview &&
-      !showNameTheFork &&
-      !showStatsModal &&
-      !showDonateModal &&
-      !stanceChoiceOpen &&
-      !infoPagePath &&
-      !adminOptionsOpen &&
-      !profileMenuOpen &&
-      !galaxyTravel &&
-      !nameTheForkTravel &&
-      !historyPlaybackPlaying &&
-      !(newStancesUi.headingOpacity > 0.01 || newStancesUi.bandActive) ? (
-        <HiddenGalaxyStar
-          reducedMotion={prefersGalaxyReducedMotion}
-          disabled={Boolean(galaxyTravel)}
-          onDiscover={travelToNameTheFork}
-        />
-      ) : null}
       <div style={styles.bottomControls}>
-        {!showOverview && !showNameTheFork ? (
+        {!showOverview ? (
           <>
             <button type="button" className="toolbarBtn" onClick={openStatsModal}>
               {statsActionLabel}
@@ -7650,7 +7487,7 @@ export default function App() {
         <button type="button" className="toolbarBtn" onClick={() => setShowDonateModal(true)}>
           Donate
         </button>
-        {!showOverview && !showNameTheFork && stancePlaybackSequenceCount > 0 && !stanceListsViewEnabled ? (
+        {!showOverview && stancePlaybackSequenceCount > 0 && !stanceListsViewEnabled ? (
           <>
             <div style={styles.barDivider} aria-hidden="true" />
             <button
@@ -7690,7 +7527,7 @@ export default function App() {
           />
         </Suspense>
       )}
-      {stanceChoiceOpen && canManageOwnExplanation && !showOverview && !showNameTheFork ? (
+      {stanceChoiceOpen && canManageOwnExplanation && !showOverview ? (
         <StanceChoiceCard
           key={`stance-card:${stanceChoiceSession}:${activeProposalId}`}
           open={stanceChoiceOpen}

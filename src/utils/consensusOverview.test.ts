@@ -251,7 +251,7 @@ test("App wires overview personal stances from me and hides toolbar stance on ov
   // Galaxy path still uses canChooseOwnStance (not overview-only wipe).
   assert.match(
     appSrc,
-    /canChooseOwnStance =\s*\n?\s*!showOverview &&\s*\n?\s*!showNameTheFork &&\s*\n?\s*me\?\.authenticated === true/
+    /canChooseOwnStance =\s*\n?\s*!showOverview &&\s*\n?\s*me\?\.authenticated === true/
   );
   // Overview branch wraps toolbar stance; avatar menu still mounts for authenticated users.
   const overviewHide = appSrc.indexOf("{!showOverview ? (");
@@ -286,8 +286,8 @@ test("ConsensusOverview UI distinguishes unique participants from stance selecti
 
 test("overview hides proposal-specific footer and statistics controls", () => {
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
-  assert.match(appSrc, /!showOverview && !showNameTheFork \? <div style=\{styles\.footerNote\}/);
-  assert.match(appSrc, /!showOverview && !showNameTheFork \? \(\s*<>\s*<button[^>]+onClick=\{openStatsModal\}/);
+  assert.match(appSrc, /\{!showOverview \? <div style=\{styles\.footerNote\}/);
+  assert.match(appSrc, /\{!showOverview \? \(\s*<>\s*<button[^>]+onClick=\{openStatsModal\}/);
   assert.match(appSrc, /setShowStatsModal\(false\)/);
 });
 

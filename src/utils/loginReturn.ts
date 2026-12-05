@@ -30,11 +30,11 @@ export const LOGIN_RETURN_MARKER_COOKIE = "consensushealth_login_return";
 export { LOGIN_RETURN_MAX_AGE_MS, LEGACY_LOGIN_RETURN_KEY };
 
 const OVERVIEW_PATH = "/overview";
-const NAME_THE_FORK_PATH = "/name-the-fork";
 const MAX_RETURN_PATH_LENGTH = 200;
 const ATTEMPT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export type ReturnRouteKind = "landing" | "proposal" | "overview" | "nameTheFork";
+/** Restorable routes. The retired fork-name page is deliberately not one of them. */
+export type ReturnRouteKind = "landing" | "proposal" | "overview";
 
 export type RecognizedReturnRoute = {
   routeKind: ReturnRouteKind;
@@ -100,7 +100,6 @@ export function recognizeReturnRoute(pathname: unknown, catalog: ProposalConfig[
     return { routeKind: "landing", proposalId: resolveLandingProposalId(list), path: "/" };
   }
   if (path === OVERVIEW_PATH) return { routeKind: "overview", proposalId: null, path };
-  if (path === NAME_THE_FORK_PATH) return { routeKind: "nameTheFork", proposalId: null, path };
   const bip = path.match(/^\/bip\/(\d{1,6})$/);
   if (bip) {
     const hit = getProposalByBipNumber(bip[1], list);

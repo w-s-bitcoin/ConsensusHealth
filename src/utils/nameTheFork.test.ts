@@ -251,7 +251,7 @@ test("exclusive candidate vote write starts exactly one request under overlappin
   assert.equal(gate.isHeld(), false);
 });
 
-test("App clears pending intent on auth failure, cancel, timeout, logout, and route exit", () => {
+test("App clears pending intent on auth failure, cancel, timeout, logout, and at boot (page retired)", () => {
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
   // Auth error message path
   assert.match(appSrc, /isAuthSuccessMessage[\s\S]*?clearPendingNameTheForkVote/);
@@ -261,9 +261,10 @@ test("App clears pending intent on auth failure, cancel, timeout, logout, and ro
   assert.match(appSrc, /5 \* 60 \* 1000[\s\S]*?clearPendingNameTheForkVote\(\)/);
   // Logout
   assert.match(appSrc, /async function logout\([\s\S]*?clearPendingNameTheForkVote/);
-  // Leave /name-the-fork
-  assert.match(appSrc, /returnFromNameTheFork[\s\S]*?clearPendingNameTheForkVote/);
-  assert.match(appSrc, /clearPendingNameTheForkVote\(\);\s*\n\s*setShowNameTheFork\(false\)/);
+  // The page is retired: any stale pending vote is cleared once at boot, alongside
+  // rewriting the old URL, so nothing can mount the page or submit the vote.
+  assert.match(appSrc, /retireNameTheForkLocation\(\);\s*\n\s*clearPendingNameTheForkVote\(\);/);
+  assert.doesNotMatch(appSrc, /readPendingNameTheForkVote|decidePendingNameTheForkVoteAction/);
 });
 
 test("galaxy pending lifecycle uses decision helper without permanent latch", () => {
@@ -310,25 +311,23 @@ test("discovery star has exactly four decorative rays and reduced-motion static 
   assert.match(cssSrc, /@media \(max-width:\s*860px\)[\s\S]*?\.hiddenGalaxyStar \{[\s\S]*?width:\s*40px[\s\S]*?height:\s*40px/);
 });
 
-test("App mounts discovery star and one-click Name the PoW change fork UI", () => {
+test("App no longer mounts the discovery star or the Name the PoW change fork page (retired)", () => {
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
   const starSrc = fs.readFileSync(path.join(here, "..", "components", "HiddenGalaxyStar.jsx"), "utf8");
   const galaxySrc = fs.readFileSync(path.join(here, "..", "components", "NameTheForkGalaxy.jsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(here, "..", "index.css"), "utf8");
 
-  assert.match(appSrc, /HiddenGalaxyStar/);
-  assert.match(appSrc, /travelToNameTheFork/);
-  assert.match(appSrc, /NameTheForkGalaxy/);
-  assert.match(appSrc, /showNameTheFork/);
-  assert.match(appSrc, /NAME_THE_FORK_TITLE/);
+  // Retired from the website: neither the entry star nor the page is reachable.
+  assert.doesNotMatch(appSrc, /HiddenGalaxyStar/);
+  assert.doesNotMatch(appSrc, /travelToNameTheFork/);
+  assert.doesNotMatch(appSrc, /NameTheForkGalaxy/);
+  assert.doesNotMatch(appSrc, /showNameTheFork/);
+  assert.doesNotMatch(appSrc, /NAME_THE_FORK_TITLE/);
+  assert.doesNotMatch(appSrc, /Hidden galaxy/);
   assert.match(appSrc, /clearPendingNameTheForkVote/);
-  assert.match(appSrc, /Hidden galaxy/);
-  assert.doesNotMatch(appSrc, />Easter egg</);
-  assert.doesNotMatch(appSrc, /consensusOverviewHeader__title[\s\S]{0,80}Name the PoW change fork/);
+  assert.match(appSrc, /function retireNameTheForkLocation\(\)/);
 
-  const stanceBranch = appSrc.indexOf("!stanceListsViewEnabled ?");
-  const starMount = appSrc.indexOf("<HiddenGalaxyStar");
-  assert.ok(stanceBranch >= 0 && starMount > stanceBranch, "star must mount after layout branch");
+  // Dormant modules are kept (not mounted) — their own contracts still hold.
 
   assert.match(starSrc, /Discover a hidden galaxy/);
   assert.doesNotMatch(starSrc, /onKeyDown/);
