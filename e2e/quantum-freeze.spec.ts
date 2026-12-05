@@ -7,7 +7,6 @@ import pg from "pg";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
-  ackPrivacyDisclosure,
   attachE2ELoginRoute,
   e2eHandleForUser,
   ensureStanceChoiceDialogOpen,
@@ -110,7 +109,6 @@ async function fallbackLogin(page: Page, opts: { path: string; e2eUser?: string;
   const detach = await attachE2ELoginRoute(page, { e2eUser: opts.e2eUser, e2eFail: opts.e2eFail });
   try {
     await page.goto(opts.path);
-    await ackPrivacyDisclosure(page);
     await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
     // /auth/x/login and a successful /auth/x/callback are redirect-only (no document
     // load), so observe the requests instead of waiting for a load at those URLs.
@@ -312,13 +310,33 @@ test.describe("Q3 — abandoned, stale, legacy, malformed and cross-tab snapshot
 });
 
 test.describe("Q4 — answering the question", () => {
+  for (const width of [320, 390]) {
+    test(`answer labels fit a ${width}px phone without the legal notice`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 844 });
+      await mockOAuthLogin(page, { e2eUser: `qf_labels_${width}`, path: "/" });
+      const dialog = await ensureStanceChoiceDialogOpen(page);
+      await expect(dialog.getByRole("button", { name: "Got it", exact: true })).toHaveCount(0);
+      for (const name of ["Never freeze", "Undecided", "Freeze vulnerable coins"]) {
+        const button = dialog.getByRole("button", { name, exact: true });
+        await expect(button).toBeVisible();
+        const box = await button.boundingBox();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+        expect(await button.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+      }
+      await page.screenshot({ path: testInfo.outputPath("answer-labels.png") });
+    });
+  }
+
   test("no answer is recorded without an explicit Save; card opens with nothing selected", async ({ page }) => {
     await installViewRecorder(page);
     await mockOAuthLogin(page, { e2eUser: "qf_nosave", path: "/" });
     const dialog = await ensureStanceChoiceDialogOpen(page);
     await expect(dialog.getByRole("group", { name: "Answer options" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Got it", exact: true })).toHaveCount(0);
+    await expect(dialog.getByText("Stances are public. See", { exact: false })).toHaveCount(0);
     await expect(dialog.getByText("Freeze coins to prevent quantum theft?")).toBeVisible();
-    for (const name of ["No — don't freeze", "Don't know", "Yes — freeze"]) {
+    for (const name of ["Never freeze", "Undecided", "Freeze vulnerable coins"]) {
       await expect(dialog.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "false");
     }
     await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
@@ -329,7 +347,7 @@ test.describe("Q4 — answering the question", () => {
     expect((me.body as { proposal_stances: Record<string, string | null> }).proposal_stances[TOPIC]).toBeNull();
   });
 
-  test("first-time Don't know is saved for the topic only, renders white, and never touches BIP110 mirrors", async ({
+  test("first-time Undecided is saved for the topic only, renders white, and never touches BIP110 mirrors", async ({
     page,
   }) => {
     await mockOAuthLogin(page, { e2eUser: "qf_dontknow", path: "/" });
@@ -343,10 +361,10 @@ test.describe("Q4 — answering the question", () => {
     });
     expect(colors).toEqual({ against: "rgb(239, 68, 68)", neutral: WHITE, approve: "rgb(34, 197, 94)" });
 
-    await saveStanceViaUi(page, "Don't know");
+    await saveStanceViaUi(page, "Undecided");
     await expectMeStance(page, TOPIC, "neutral");
     const chip = page.locator(".stanceSeg--white.is-active");
-    await expect(chip).toHaveText("Don't know");
+    await expect(chip).toHaveText("Undecided");
     // .stanceSeg transitions border-color; assert the settled rendered colour.
     await expect.poll(() => chip.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe(WHITE);
 
@@ -354,14 +372,16 @@ test.describe("Q4 — answering the question", () => {
     await page.getByRole("button", { name: /^Statistics$/ }).first().click();
     const stats = page.getByRole("dialog").filter({ hasText: "Coin freeze Statistics" });
     await expect(stats).toBeVisible({ timeout: 30_000 });
+    await expect(stats.getByRole("button", { name: "Privacy", exact: true })).toBeVisible();
+    await expect(stats.getByRole("button", { name: "Terms", exact: true })).toBeVisible();
     await expect(stats.getByText("Current answers · open question")).toBeVisible();
     await expect
       .poll(async () => stats.evaluate((el) => [...el.querySelectorAll("svg circle")].map((c) => c.getAttribute("stroke"))))
       .toContain("#ffffff");
-    await expect(stats.getByText("Don't know", { exact: true }).first()).toBeVisible();
+    await expect(stats.getByText("Undecided", { exact: true }).first()).toBeVisible();
 
     await page.reload();
-    await expect(page.locator(".stanceSeg--white.is-active")).toHaveText("Don't know", { timeout: 30_000 });
+    await expect(page.locator(".stanceSeg--white.is-active")).toHaveText("Undecided", { timeout: 30_000 });
 
     const me = (await fetchMe(page)).body as { x_user_id: string; proposal_stances: Record<string, string | null> };
     expect(me.proposal_stances).toMatchObject({ [TOPIC]: "neutral", bip110: null, bip54: null });
@@ -389,8 +409,8 @@ test.describe("Q4 — answering the question", () => {
   });
 
   for (const [user, label, api, chipLabel] of [
-    ["qf_no", "No — don't freeze", "against", "No"],
-    ["qf_yes", "Yes — freeze", "approve", "Yes"],
+    ["qf_no", "Never freeze", "against", "Never freeze"],
+    ["qf_yes", "Freeze vulnerable coins", "approve", "Freeze coins"],
   ] as const) {
     test(`${label} persists under the topic only`, async ({ page }) => {
       await mockOAuthLogin(page, { e2eUser: user, path: `/topic/${TOPIC}` });
@@ -412,19 +432,19 @@ test.describe("Q4 — answering the question", () => {
     await mockOAuthLogin(page, { e2eUser: user, path: "/" });
     const bip54Before = await page.evaluate(async () => (await fetch("/api/stance-history?proposal=bip54&limit=50")).json());
 
-    await saveStanceViaUi(page, "No — don't freeze");
+    await saveStanceViaUi(page, "Never freeze");
     await expectMeStance(page, TOPIC, "against");
 
     // Change the answer and attach a verified own-post explanation in one Save (E2E oEmbed stub).
     const dialog = await ensureStanceChoiceDialogOpen(page);
-    await dialog.getByRole("button", { name: "Yes — freeze", exact: true }).click();
+    await dialog.getByRole("button", { name: "Freeze vulnerable coins", exact: true }).click();
     await dialog.getByLabel(/Explain your stance on X/i).fill(`https://x.com/${handle}/status/4444444444444444444`);
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(stanceChoiceDialog(page)).toHaveCount(0, { timeout: 30_000 });
     await expectMeStance(page, TOPIC, "approve");
 
     await page.reload();
-    await expect(page.locator(".stanceSeg.is-active")).toHaveText("Yes", { timeout: 30_000 });
+    await expect(page.locator(".stanceSeg.is-active")).toHaveText("Freeze coins", { timeout: 30_000 });
     const me = (await fetchMe(page)).body as {
       proposal_stances: Record<string, string | null>;
       proposal_explanations: Record<string, { canonical_url?: string } | null | undefined>;
@@ -472,7 +492,7 @@ test.describe("Q4 — answering the question", () => {
     }
     const neutral = dialog.locator('button[data-stance="neutral"]');
     expect(await neutral.evaluate((el) => getComputedStyle(el).color)).toBe(BIP_NEUTRAL_GREY);
-    await expect(dialog.getByText(/Don't know|freeze/)).toHaveCount(0);
+    await expect(dialog.getByText(/Undecided|freeze/)).toHaveCount(0);
   });
 
   test("topic community / stats contain only topic answers (no seed or BIP voters)", async ({ page }) => {
@@ -520,7 +540,7 @@ test.describe("Q5 — navigation", () => {
     await expect(overview).toBeVisible({ timeout: 30_000 });
     const firstCard = overview.locator(".consensusOverviewCard").first();
     await expect(firstCard).toContainText("Coin freeze");
-    await expect(firstCard).toContainText("Don't know");
+    await expect(firstCard).toContainText("Undecided");
     await firstCard.click();
     await page.waitForURL((u) => u.pathname === `/topic/${TOPIC}`);
 

@@ -291,24 +291,24 @@ test("overview hides proposal-specific footer and statistics controls", () => {
   assert.match(appSrc, /setShowStatsModal\(false\)/);
 });
 
-test("personal stance row uses topic wording and white for Don't know; BIPs unchanged", () => {
+test("personal stance row uses topic wording and white for Undecided; BIPs unchanged", () => {
   const topic = FALLBACK_PROPOSALS.find((p) => p.id === "quantum-freeze");
   const bip = FALLBACK_PROPOSALS.find((p) => p.id === "bip54");
   const t = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "neutral", proposal: topic });
-  assert.equal(t.valueLabel, "Don't know");
-  assert.equal(t.text, "Your stance: Don't know");
+  assert.equal(t.valueLabel, "Undecided");
+  assert.equal(t.text, "Your stance: Undecided");
   assert.equal(t.valueColor, "#ffffff");
   const tNo = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "against", proposal: topic });
-  assert.equal(tNo.valueLabel, "No — don't freeze");
+  assert.equal(tNo.valueLabel, "Never freeze");
   const tYes = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "support", proposal: topic });
-  assert.equal(tYes.valueLabel, "Yes — freeze");
+  assert.equal(tYes.valueLabel, "Freeze vulnerable coins");
   const b = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "neutral", proposal: bip });
   assert.equal(b.valueLabel, "Neutral");
   assert.equal(b.valueColor, "rgba(226, 232, 240, 0.92)");
   // No proposal (legacy callers) keeps the BIP wording.
   const legacy = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: "approve" });
   assert.equal(legacy.valueLabel, "Approve");
-  // "Not chosen" stays distinct from Don't know.
+  // "Not chosen" stays distinct from Undecided.
   const none = resolveOverviewPersonalStance({ authenticated: true, completed: false, rawStance: null, proposal: topic });
   assert.equal(none.kind, "not_chosen");
   assert.equal(none.valueLabel, "Not chosen");

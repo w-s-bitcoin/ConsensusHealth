@@ -1536,13 +1536,6 @@ export default function App() {
   const deleteAccountInvokerRef = useRef(null);
   const [dataReloadToken, setDataReloadToken] = useState(0);
   const stanceSuspendedForInfoRef = useRef(false);
-  const [firstVoteDisclosureAck, setFirstVoteDisclosureAck] = useState(() => {
-    try {
-      return localStorage.getItem("ch_privacy_disclosure_v1") === "1";
-    } catch {
-      return false;
-    }
-  });
   const contactEmailRaw = String((import.meta.env && import.meta.env.VITE_CONTACT_EMAIL) || "").trim();
   const [contactEmail, setContactEmail] = useState(
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmailRaw) ? contactEmailRaw : ""
@@ -1573,15 +1566,6 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  const ackFirstVoteDisclosure = useCallback(() => {
-    setFirstVoteDisclosureAck(true);
-    try {
-      localStorage.setItem("ch_privacy_disclosure_v1", "1");
-    } catch {
-      /* ignore */
-    }
   }, []);
 
   const openInfoPage = useCallback((page) => {
@@ -7729,42 +7713,6 @@ export default function App() {
           proposal={activeProposal}
           proposalGithubUrl={activeProposalGithubUrl}
           proposalAbout={activeProposalAbout}
-          disclosureNotice={
-            !meHasStance && !firstVoteDisclosureAck ? (
-              <>
-                Stances are public. See{" "}
-                <button
-                  type="button"
-                  className="stanceChoiceCard__disclosureLink"
-                  onClick={() => {
-                    ackFirstVoteDisclosure();
-                    openInfoPage("privacy");
-                  }}
-                >
-                  Privacy
-                </button>{" "}
-                and{" "}
-                <button
-                  type="button"
-                  className="stanceChoiceCard__disclosureLink"
-                  onClick={() => {
-                    ackFirstVoteDisclosure();
-                    openInfoPage("terms");
-                  }}
-                >
-                  Terms
-                </button>
-                .
-                <button
-                  type="button"
-                  className="stanceChoiceCard__disclosureAck"
-                  onClick={ackFirstVoteDisclosure}
-                >
-                  Got it
-                </button>
-              </>
-            ) : null
-          }
           onSave={saveOwnStanceChoice}
           onRemoveExplanation={removeOwnExplanation}
           onDismiss={() => {

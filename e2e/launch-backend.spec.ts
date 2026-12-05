@@ -14,8 +14,6 @@ import {
   mockOAuthLogin,
   saveStanceViaUi,
   stanceChoiceDialog,
-  dismissDisclosureIfPresent,
-  ackPrivacyDisclosure,
   e2eHandleForUser,
   ensureStanceChoiceDialogOpen,
 } from "./helpers";
@@ -227,7 +225,6 @@ test.describe("5 — proposal isolation BIP54 / 448 / 460", () => {
       await page.getByRole("button", { name: stanceLabel }).first().click();
       const dialog = stanceChoiceDialog(page);
       await expect(dialog).toBeVisible();
-      await dismissDisclosureIfPresent(page);
       await dialog
         .getByLabel(/Explain your stance on X/i)
         .fill(`https://x.com/${e2eHandleForUser(e2eUser)}/status/${statusId}`);
@@ -373,7 +370,6 @@ test.describe("7 — OAuth popup success / cancel / error / CSP", () => {
   });
 
   test("cancel pending OAuth before callback does not create a session", async ({ page }) => {
-    await ackPrivacyDisclosure(page);
     await page.goto("/bip/54");
     await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
     const pending = await page.context().request.get("/auth/x/login?mode=popup", {
@@ -429,7 +425,6 @@ test.describe("7 — OAuth popup success / cancel / error / CSP", () => {
     const pageOwner = await contextOwner.newPage();
 
     try {
-      await ackPrivacyDisclosure(pageOwner);
       await pageOwner.goto("/bip/54");
       await expect(pageOwner.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
 

@@ -100,20 +100,20 @@ test("toolbarStanceMeta maps UI stance to chip + API value (BIP wording unchange
 test("toolbarStanceMeta for the freeze topic: short chip, full accessible label, white middle chip", () => {
   const topic = { id: "quantum-freeze", bipNumber: null };
   assert.deepEqual(toolbarStanceMeta("against", topic), {
-    label: "No",
-    fullLabel: "No — don't freeze",
+    label: "Never freeze",
+    fullLabel: "Never freeze",
     className: "stanceSeg--red",
     api: "against",
   });
   assert.deepEqual(toolbarStanceMeta("neutral", topic), {
-    label: "Don't know",
-    fullLabel: "Don't know",
+    label: "Undecided",
+    fullLabel: "Undecided",
     className: "stanceSeg--white",
     api: "neutral",
   });
   assert.deepEqual(toolbarStanceMeta("approve", topic), {
-    label: "Yes",
-    fullLabel: "Yes — freeze",
+    label: "Freeze coins",
+    fullLabel: "Freeze vulnerable coins",
     className: "stanceSeg--green",
     api: "support",
   });

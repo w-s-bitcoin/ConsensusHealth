@@ -22,8 +22,8 @@ CI runs automated Playwright launch E2E against a real API + Postgres (`e2e/laun
 ## Auth + stance (staging / disposable account)
 
 - [ ] Sign in with X
-- [ ] First-vote disclosure shows Privacy / Terms once; “Got it” persists (`ch_privacy_disclosure_v1`)
-- [ ] Answer the question on `/` (No — don't freeze / Don't know / Yes — freeze; Don't know is white); appears on graph after refresh and only in that galaxy
+- [ ] First-vote card has no “Got it” notice; Privacy / Terms remain accessible from Statistics
+- [ ] Answer the question on `/` (Never freeze / Undecided / Freeze vulnerable coins; Undecided is white); appears on graph after refresh and only in that galaxy
 - [ ] Choose stance on an ongoing BIP; appears on graph after refresh
 - [ ] Optional explanation URL flow (attach / remove)
 - [ ] Log out clears session chip

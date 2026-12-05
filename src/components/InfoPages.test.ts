@@ -73,7 +73,7 @@ test("InfoPages uses glass overlay styling and Escape close; App wires history",
   assert.match(statsSrc, /onOpenInfoPage\("privacy"\)/);
   assert.match(statsSrc, /onOpenInfoPage\("terms"\)/);
   assert.match(statsSrc, /onOpenInfoPage\("how-it-works"\)/);
-  assert.match(appSrc, /openInfoPage\("terms"\)/);
+  assert.match(appSrc, /openInfoPage\(page\)/);
   assert.match(appSrc, /stanceSuspendedForInfoRef/);
 });
 

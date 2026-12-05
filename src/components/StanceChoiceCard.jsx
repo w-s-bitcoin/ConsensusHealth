@@ -36,8 +36,6 @@ export function StanceChoiceCard({
   proposal = null,
   /** Structured active-proposal info from the catalog (choose + change modes). */
   proposalAbout = null,
-  /** Optional one-line privacy/terms notice (first vote). */
-  disclosureNotice = null,
 }) {
   const formId = useId();
   const [draftStance, setDraftStance] = useState(currentStance || "");
@@ -153,12 +151,6 @@ export function StanceChoiceCard({
         <p id={`${formId}-subtitle`} className="stanceChoiceCard__subtitle">
           {subtitle}
         </p>
-        {disclosureNotice ? (
-          <div className="stanceChoiceCard__disclosure" role="note">
-            {disclosureNotice}
-          </div>
-        ) : null}
-
         <div className="stanceChoiceCard__scrollBody">
           {isTopic ? (
             <ProposalContextDetails

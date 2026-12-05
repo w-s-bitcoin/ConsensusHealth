@@ -17,7 +17,7 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 - `GET /api/proposals` returns `bip_number: null` and `kind: "topic"` for topics (`kind: "bip"` otherwise), ordered by `display_order, bip_number NULLS LAST, id`.
 - Topic ids are lowercase slugs matching `^[a-z][a-z0-9-]{1,63}$`. Resolvers match an exact topic id first, then the legacy BIP forms (`bip110`, `110`, `BIP-110`). A number can never resolve to a topic.
 - Routes: BIPs live at `/bip/:n`, topics at `/topic/:slug`. The overview is at `/overview`.
-- Stance values stay `against` / `neutral` / `approve` for every row. Topic-specific wording and colours (for `quantum-freeze`: No — don't freeze / Don't know / Yes — freeze, with a white middle answer) live only in `src/config/proposalPresentation.ts`; BIPs keep Against / Neutral / Approve and their existing colours.
+- Stance values stay `against` / `neutral` / `approve` for every row. Topic-specific wording and colours (for `quantum-freeze`: Never freeze / Undecided / Freeze vulnerable coins, with a white middle answer) live only in `src/config/proposalPresentation.ts`; BIPs keep Against / Neutral / Approve and their existing colours.
 
 ## `DEFAULT_PROPOSAL_ID` vs. the landing galaxy
 

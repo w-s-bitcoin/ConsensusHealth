@@ -22,9 +22,9 @@ export type StanceUiLabel =
   | "Against"
   | "Approve"
   // Non-BIP topic wording (quantum-freeze).
-  | "No — don't freeze"
-  | "Don't know"
-  | "Yes — freeze";
+  | "Never freeze"
+  | "Undecided"
+  | "Freeze vulnerable coins";
 
 export async function apiJson(
   request: APIRequestContext,
@@ -46,16 +46,6 @@ export async function fetchMe(page: Page) {
   return page.evaluate(async () => {
     const r = await fetch("/api/me", { credentials: "include" });
     return { status: r.status, body: await r.json() };
-  });
-}
-
-export async function ackPrivacyDisclosure(page: Page) {
-  await page.evaluate(() => {
-    try {
-      localStorage.setItem("ch_privacy_disclosure_v1", "1");
-    } catch {
-      /* ignore */
-    }
   });
 }
 
@@ -225,7 +215,6 @@ export async function mockOAuthLogin(
         e2eFail: opts.e2eFail,
       });
     }
-    await ackPrivacyDisclosure(page);
     await page.goto(path);
     await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
 
@@ -298,13 +287,6 @@ export function stanceChoiceDialog(page: Page) {
     .filter({ has: page.getByRole("group", { name: /^(Stance options|Answer options)$/ }) });
 }
 
-export async function dismissDisclosureIfPresent(page: Page) {
-  const gotIt = page.getByRole("button", { name: "Got it" });
-  if (await gotIt.isVisible().catch(() => false)) {
-    await gotIt.click();
-  }
-}
-
 /** Ensure the stance choice dialog is open without clicking through its overlay. */
 export async function ensureStanceChoiceDialogOpen(page: Page) {
   const dialog = stanceChoiceDialog(page);
@@ -322,7 +304,7 @@ export async function ensureStanceChoiceDialogOpen(page: Page) {
 
   const openBtn = page
     .getByRole("button", {
-      name: /Choose position|Neutral|Against|Approve|Change your position|Don't know|^No$|^Yes$/i,
+      name: /Choose position|Neutral|Against|Approve|Change your position|Undecided|Never freeze|Freeze coins/i,
     })
     .first();
   await expect
@@ -361,7 +343,6 @@ export async function ensureStanceChoiceDialogOpen(page: Page) {
 /** Open stance card if needed, pick stance, Save (first-time or change). */
 export async function saveStanceViaUi(page: Page, stance: StanceUiLabel) {
   const dialog = await ensureStanceChoiceDialogOpen(page);
-  await dismissDisclosureIfPresent(page);
   await dialog.getByRole("button", { name: stance, exact: true }).click();
 
   const openerOrigin = new URL(page.url()).origin;

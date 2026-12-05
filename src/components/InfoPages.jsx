@@ -119,8 +119,8 @@ function HowItWorksBody() {
       <p>
         The three answers use distinct colors across the map, lists, and stance picker so clusters
         stay readable at a glance: red, a neutral middle, and green. Each answer is also labelled
-        in words. Wording varies by topic — for example, an open question may use No / Don’t know /
-        Yes instead of Against / Neutral / Approve.
+        in words. Wording varies by topic — the coin-freeze question uses Never freeze / Undecided /
+        Freeze vulnerable coins instead of Against / Neutral / Approve.
       </p>
       <h3>Curated and self-reported</h3>
       <p>

@@ -105,9 +105,9 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
   kind: "topic",
   noun: "question",
   labels: {
-    against: { full: "No — don't freeze", short: "No" },
-    neutral: { full: "Don't know", short: "Don't know" },
-    approve: { full: "Yes — freeze", short: "Yes" },
+    against: { full: "Never freeze", short: "Never freeze" },
+    neutral: { full: "Undecided", short: "Undecided" },
+    approve: { full: "Freeze vulnerable coins", short: "Freeze coins" },
   },
   neutralChipClass: "stanceSeg--white",
   question: "Freeze coins to prevent quantum theft?",
@@ -203,13 +203,13 @@ export function normalizeStanceKey(value: unknown): StanceKey | null {
   return null;
 }
 
-/** Full stance label ("No — don't freeze" / "Against"). Empty string for unknown values. */
+/** Full stance label ("Never freeze" / "Against"). Empty string for unknown values. */
 export function stanceLabel(proposal: ProposalLike, stance: unknown): string {
   const key = normalizeStanceKey(stance);
   return key ? getProposalPresentation(proposal).labels[key].full : "";
 }
 
-/** Short stance label for tight UI ("No" / "Against"). Empty string for unknown values. */
+/** Short stance label for tight UI ("Freeze coins" / "Approve"). Empty string for unknown values. */
 export function stanceShortLabel(proposal: ProposalLike, stance: unknown): string {
   const key = normalizeStanceKey(stance);
   return key ? getProposalPresentation(proposal).labels[key].short : "";

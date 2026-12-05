@@ -28,6 +28,14 @@ test("card visual tone reuses new-stances-like glass panel classes", () => {
   assert.match(cssSrc, /rgba\(34,\s*197,\s*94/);
 });
 
+test("stance card omits the acknowledgement notice; Statistics keeps Privacy and Terms", () => {
+  assert.doesNotMatch(appSrc, /firstVoteDisclosureAck|ackFirstVoteDisclosure|ch_privacy_disclosure_v1|Got it/);
+  assert.doesNotMatch(cardSrc, /disclosureNotice|stanceChoiceCard__disclosure/);
+  const stats = readFileSync(join(root, "src", "components", "StatisticsModal.tsx"), "utf8");
+  assert.match(stats, /onOpenInfoPage\("privacy"\)/);
+  assert.match(stats, /onOpenInfoPage\("terms"\)/);
+});
+
 test("App presents BIP-110 as a locked final snapshot with explanation management", () => {
   assert.doesNotMatch(appSrc, /archiveBanner/);
   assert.doesNotMatch(appSrc, /FINAL SNAPSHOT/);

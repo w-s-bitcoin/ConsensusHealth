@@ -74,12 +74,12 @@ test("labels: BIP wording unchanged; topic full and short forms", () => {
     assert.deepEqual(stanceShortLabels(bip), { against: "Against", neutral: "Neutral", approve: "Approve" });
   }
   assert.deepEqual(stanceLabels(topic), {
-    against: "No — don't freeze",
-    neutral: "Don't know",
-    approve: "Yes — freeze",
+    against: "Never freeze",
+    neutral: "Undecided",
+    approve: "Freeze vulnerable coins",
   });
-  assert.deepEqual(stanceShortLabels(topic), { against: "No", neutral: "Don't know", approve: "Yes" });
-  assert.equal(stanceLabel(topic, "support"), "Yes — freeze");
+  assert.deepEqual(stanceShortLabels(topic), { against: "Never freeze", neutral: "Undecided", approve: "Freeze coins" });
+  assert.equal(stanceLabel(topic, "support"), "Freeze vulnerable coins");
   assert.equal(stanceLabel(topic, "nonsense"), "");
 });
 
@@ -118,7 +118,7 @@ test("avatar history panel uses the proposal's labels", () => {
   ] as never;
   const view = buildHistoryPanelView(events, "against", stanceLabels(topic));
   assert.equal(view.kind, "timeline");
-  if (view.kind === "timeline") assert.deepEqual(view.rows.map((r) => r.label), ["No — don't freeze", "Don't know"]);
+  if (view.kind === "timeline") assert.deepEqual(view.rows.map((r) => r.label), ["Never freeze", "Undecided"]);
   const legacy = buildHistoryPanelView(events, "against");
   if (legacy.kind === "timeline") assert.deepEqual(legacy.rows.map((r) => r.label), ["Against", "Neutral"]);
 });
