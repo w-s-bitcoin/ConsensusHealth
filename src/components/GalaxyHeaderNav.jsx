@@ -216,6 +216,7 @@ export function GalaxyHeaderNav({
                   className="galaxyHeaderNav__github galaxyHeaderNav__topicInfoToggle"
                   aria-label={`About this question: ${current.title}`}
                   title="About this question"
+                  onClick={() => closeMenu()}
                 >
                   <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                     <path

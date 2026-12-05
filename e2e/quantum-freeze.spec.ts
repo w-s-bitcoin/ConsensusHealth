@@ -138,6 +138,39 @@ async function fallbackLogin(page: Page, opts: { path: string; e2eUser?: string;
 }
 
 test.describe("Q1 — landing on / (signed out)", () => {
+  for (const width of [390, 1280]) {
+    for (const activation of ["click", "Enter", "Space"]) {
+      test(`opening question info closes the proposals dropdown (${width}px, ${activation})`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        await page.goto("/");
+        await expectLanding(page);
+        const trigger = page.locator(".galaxyHeaderNav__trigger");
+        await trigger.click();
+        const menu = page.getByRole("listbox", { name: "Proposals and questions" });
+        await expect(menu).toBeVisible();
+        const info = page.locator(".galaxyHeaderNav__topicInfoToggle");
+        if (activation === "click") await info.click();
+        else {
+          await info.focus();
+          await page.keyboard.press(activation);
+        }
+        await expect(menu).toHaveCount(0);
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        const panel = page.locator(".galaxyHeaderNav__topicInfoPanel");
+        await expect(panel).toBeVisible();
+        await expect(panel.getByRole("heading", { name: "About this question" })).toBeVisible();
+        await expect(info).toBeFocused();
+        await expectLanding(page);
+        await info.click();
+        await expect(panel).toBeHidden();
+        await trigger.click();
+        await expect(menu).toBeVisible();
+        await menu.getByRole("option", { name: /BIP54/ }).click();
+        await expect(await headerTitle(page)).toHaveText("BIP54");
+      });
+    }
+  }
+
   for (const vp of VIEWPORTS) {
     test(`/ opens the freeze question without overview/BIP110 flash at ${vp.name}`, async ({ page }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
