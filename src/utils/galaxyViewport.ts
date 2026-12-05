@@ -6,10 +6,10 @@
 
 export type Size = { w: number; h: number };
 
-/** Fill the space below the top card, keeping only a small footer margin. */
-export function cloudFitViewport(height: number): { top: number; height: number } {
+/** Larger, higher desktop cloud; retain the taller card clearance on narrow screens. */
+export function cloudFitViewport(height: number, width = Infinity): { top: number; height: number } {
   const h = Math.max(1, Number(height) || 1);
-  const top = Math.min(h * 0.36, 176);
+  const top = Math.min(h * 0.36, width < 720 ? 176 : 64);
   const bottom = Math.min(h * 0.08, 40);
   return { top, height: Math.max(1, h - top - bottom) };
 }

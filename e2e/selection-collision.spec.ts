@@ -137,7 +137,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1907, height: 931 
     // The fit uses twice the normal portrait side to allow selection growth.
     const top = Math.min(...base.map((r) => centre(r).y - r.h));
     const bottom = Math.max(...base.map((r) => centre(r).y + r.h));
-    const area = cloudFitViewport(box.height);
+    const area = cloudFitViewport(box.height, viewport.width);
     expect(Math.abs((top + bottom) / 2 - (box.y + area.top + area.height / 2))).toBeLessThan(1);
     const highest = [...base].sort((a, b) => a.y - b.y)[0]!;
     await page.mouse.click(centre(highest).x, centre(highest).y);

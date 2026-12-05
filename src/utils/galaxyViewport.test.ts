@@ -33,7 +33,12 @@ test("cloud fills available height with fixed card clearance and a small footer 
       fitScale: (area.height - 56) / 600, fitTx: fit.fitTx, fitTy: fit.fitTy + area.top });
     assert.ok(Math.abs(center.y - (area.top + area.height / 2)) < 0.001);
   }
-  assert.deepEqual(cloudFitViewport(870), { top: 176, height: 654 });
+  assert.deepEqual(cloudFitViewport(870, 1906), { top: 64, height: 766 });
+  assert.deepEqual(cloudFitViewport(870, 390), { top: 176, height: 654 });
+  const desktop = cloudFitViewport(870, 1906);
+  const previous = cloudFitViewport(870, 390);
+  assert.equal(previous.top + previous.height / 2 - (desktop.top + desktop.height / 2), 56);
+  assert.ok((desktop.height - 56) / (previous.height - 56) > 1.18);
 });
 
 test("observeContainerSize measures when target mounts and cleans up", () => {

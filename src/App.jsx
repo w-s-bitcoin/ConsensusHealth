@@ -5689,7 +5689,7 @@ export default function App() {
       const blobH = Math.max(1, maxY - minY);
       // Fill the canvas below fixed card clearance, leaving a small footer margin;
       // this area never changes when an avatar/card/explanation is selected.
-      const cloudViewport = cloudFitViewport(ch);
+      const cloudViewport = cloudFitViewport(ch, cw);
       const pad = 28;
       let nextFitScale = Math.min((cw - pad * 2) / blobW, (cloudViewport.height - pad * 2) / blobH) * 0.96;
       let maxNodeSide = 1;
