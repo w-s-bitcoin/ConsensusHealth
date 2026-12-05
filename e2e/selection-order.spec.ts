@@ -68,11 +68,19 @@ const stopRec = (page: Page) =>
 const cx = (i: Item) => i.x + i.w / 2;
 const cy = (i: Item) => i.y + i.h / 2;
 
-/** Map unique image source -> item (placeholder images shared by several accounts are dropped). */
+/** The shared "no avatar" placeholder is never an identity, even if only one account uses it. */
+const isPlaceholder = (src: string) => /\/avatars\/_missing\.svg/.test(src);
+
+/**
+ * Map image source -> item for real, unique portraits only. Placeholder images are
+ * always excluded (in CI's shared database exactly one integration-test fixture
+ * account uses the placeholder, which made it look unique), as is any image drawn
+ * more than once.
+ */
 function byIdentity(items: Item[]): Map<string, Item> {
   const count = new Map<string, number>();
   for (const i of items) count.set(i.src, (count.get(i.src) || 0) + 1);
-  return new Map(items.filter((i) => count.get(i.src) === 1).map((i) => [i.src, i]));
+  return new Map(items.filter((i) => !isPlaceholder(i.src) && count.get(i.src) === 1).map((i) => [i.src, i]));
 }
 
 async function settled(page: Page): Promise<Item[]> {
@@ -162,6 +170,7 @@ for (const vp of [
       if (candidates.length === 3) break;
     }
     expect(candidates.length, "three small avatars in a dense cluster").toBe(3);
+    expect(candidates.some((c) => isPlaceholder(c.src)), "candidates are real-image portraits").toBe(false);
     const [A, B, C] = candidates as [Item, Item, Item];
 
     /**
