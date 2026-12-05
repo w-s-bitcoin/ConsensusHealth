@@ -1,16 +1,21 @@
 /**
- * Local neighbour displacement for a selected (enlarged) avatar.
+ * Local neighbour displacement for a selected (enlarged) avatar — an
+ * order-preserving radial sweep.
  *
- * Step 1 keeps the original selection style: neighbours inside the selected
- * avatar's "orbit" are pushed radially outward (same circle-based reach as the
- * force layout). Step 2 is new: a bounded, deterministic relaxation that removes
- * every overlap between ACTUAL rendered squares — selected vs neighbours,
- * neighbours vs each other, and displaced vs untouched nodes (pulling an
- * untouched node in only when something is pushed onto it). The selected node
- * never moves; nodes nobody touches stay exactly where they were.
+ * Nodes are placed nearest-first (by base distance from the selected avatar).
+ * Each node may move ONLY outward along its own ray from the selected avatar,
+ * by the minimum distance that
+ *   1. clears the grown selected square (+ selectedGap),
+ *   2. clears every already-placed node (+ neighborGap), and
+ *   3. keeps the base above/below (or left/right) order with every already-
+ *      placed, locally related neighbour (see `orderRelation`).
+ * The free point on the ray is computed exactly from square-overlap intervals.
  *
- * Pure: never mutates the input nodes. Returns offsets from base positions, so
- * restoring `ox/oy` always returns to the original layout (no drift).
+ * Consequences: a farther node is never overtaken by a nearer one, so the
+ * visitor's initial layout stays recognisable; nodes nothing reaches stay
+ * exactly put (the cloud's natural spacing absorbs the push quickly); the
+ * selected node never moves; results are deterministic and pure (offsets are
+ * measured from base positions, so restoring them never drifts).
  */
 
 export type DisplaceableNode = {
@@ -36,10 +41,11 @@ export type SelectionDisplacementOptions = {
   selectedGap?: number;
   /** Clearance between any two other squares touched by the displacement. */
   neighborGap?: number;
-  /** Multiplier on the selected orbit radius (mirrors the force layout's collision multiplier). */
+  /** @deprecated Kept for API compatibility; the sweep uses actual square sizes. */
   orbitMultiplier?: number;
+  /** @deprecated Kept for API compatibility; the sweep is a single exact pass. */
   maxIterations?: number;
-  /** Cap on how many nodes may move (keeps the change local and bounded). */
+  /** @deprecated Kept for API compatibility; the sweep stops naturally where nothing is reached. */
   maxDisplaced?: number;
 };
 
@@ -121,6 +127,51 @@ class Grid<N> {
   }
 }
 
+/** Reach of the local order relation, in half-side sums (+ ORDER_REACH_PAD). */
+const ORDER_REACH = 2.5;
+const ORDER_REACH_PAD = 24;
+
+/**
+ * Locally ordered pair at base positions: stacked (x-extents overlap -> above/
+ * below matters) or side-by-side (y-extents overlap -> left/right matters), with
+ * centres nearby. Returns the axis and the sign of (b - a) on it, else null.
+ * Far-apart or diagonal pairs carry no order constraint. The reach is wide
+ * enough to cover two large portraits with small ones between them (e.g. a
+ * large portrait and the larger one directly above it).
+ */
+export function orderRelation(a: DisplaceableNode, b: DisplaceableNode): { axis: "x" | "y"; sign: number } | null {
+  const half = (a.side + b.side) / 2;
+  if (Math.hypot(a.x - b.x, a.y - b.y) > ORDER_REACH * half + ORDER_REACH_PAD) return null;
+  if (Math.abs(a.x - b.x) < half) return { axis: "y", sign: Math.sign(b.y - a.y) };
+  if (Math.abs(a.y - b.y) < half) return { axis: "x", sign: Math.sign(b.x - a.x) };
+  return null;
+}
+
+/** Minimum separation kept on the ordered axis. */
+const ORDER_MARGIN = 0.5;
+
+/** Parameter interval where a square moving along p + t·u overlaps a fixed square (Chebyshev H). */
+function overlapInterval(px: number, py: number, ux: number, uy: number, cx: number, cy: number, H: number): [number, number] | null {
+  let lo = -Infinity;
+  let hi = Infinity;
+  const axes: Array<[number, number, number]> = [
+    [px, ux, cx],
+    [py, uy, cy],
+  ];
+  for (const [p, u, c] of axes) {
+    if (Math.abs(u) < EPS) {
+      if (Math.abs(p - c) >= H - EPS) return null;
+      continue;
+    }
+    let t1 = (c - H - p) / u;
+    let t2 = (c + H - p) / u;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    lo = Math.max(lo, t1);
+    hi = Math.min(hi, t2);
+  }
+  return lo < hi - EPS ? [lo, hi] : null;
+}
+
 export function computeSelectionDisplacement<N extends DisplaceableNode>(
   nodes: readonly N[],
   selected: N,
@@ -129,192 +180,77 @@ export function computeSelectionDisplacement<N extends DisplaceableNode>(
   const selectedSide = Math.max(selected.side || 0, options.selectedSide || 0, 1);
   const selectedGap = options.selectedGap ?? 8;
   const neighborGap = options.neighborGap ?? 2;
-  const orbitMul = options.orbitMultiplier ?? 1;
-  const maxIterations = Math.max(0, options.maxIterations ?? 24);
-  const cascadeCap = Math.max(0, options.maxDisplaced ?? 96);
-
   const sx = selected.x;
   const sy = selected.y;
   const selHalf = selectedSide / 2;
 
-  // Stable processing order: nearest first, ties by handle, then input index.
+  // Nearest first; ties by handle, then input index (deterministic).
   const others = nodes
     .filter((m) => m !== selected)
     .map((m, i) => ({ m, i, d: Math.hypot(m.x - sx, m.y - sy) }))
     .sort((p, q) => p.d - q.d || String(p.m.handle ?? "").localeCompare(String(q.m.handle ?? "")) || p.i - q.i);
-  const rank = new Map<N, number>();
-  others.forEach(({ m }, idx) => rank.set(m, idx));
-  // Largest half-side among the OTHER nodes (the selected square is checked
-  // separately), used to size grid cells and lookup radii.
   let maxHalf = 0.5;
   for (const { m } of others) maxHalf = Math.max(maxHalf, (m.side || 0) / 2);
 
-  // Working positions; untouched nodes never enter the map.
-  const pos = new Map<N, { x: number; y: number }>();
-  const order: N[] = [];
-  const at = (n: N) => pos.get(n) ?? { x: n.x, y: n.y };
-  const move = (n: N, x: number, y: number) => {
-    if (!pos.has(n)) order.push(n);
-    pos.set(n, { x, y });
-  };
+  type Placed = { x: number; y: number; h: number; bx: number; by: number };
+  const placedGrid = new Grid<Placed>(Math.max(4, 2 * maxHalf + neighborGap));
+  const placedOf = new Map<N, Placed>();
+  // Base positions, for looking up each node's locally related neighbours.
+  const relReach = 2 * maxHalf * ORDER_REACH + ORDER_REACH_PAD;
+  const baseGrid = new Grid<N>(Math.max(4, relReach));
+  for (const { m } of others) baseGrid.insert(m, m.x, m.y);
+  const near: Placed[] = [];
+  const relNear: N[] = [];
+  const out: SelectionDisplacement<N>[] = [];
 
-  // Step 1 — original radial orbit push (circle reach, as before). These nodes
-  // MUST move to clear the enlarged avatar, so they are the minimum enrolment.
-  const selectedCollideR = (Math.SQRT2 * selHalf + 0.6) * orbitMul;
   others.forEach(({ m, d }, idx) => {
-    const desired = selectedCollideR + Math.SQRT2 * (m.side / 2) + 0.6 + selectedGap;
-    if (d >= desired) return;
-    let ux: number;
-    let uy: number;
-    if (d < EPS) [ux, uy] = tieDirection(m, selected, idx);
-    else {
-      ux = (m.x - sx) / d;
-      uy = (m.y - sy) / d;
+    const h = (m.side || 0) / 2;
+    const [ux, uy] = d < EPS ? tieDirection(m, selected, idx) : [(m.x - sx) / d, (m.y - sy) / d];
+    let t = 0;
+    for (let guard = 0; guard < 1024; guard++) {
+      let next = t;
+      // 1. Clear the grown selected square.
+      const sel = overlapInterval(m.x, m.y, ux, uy, sx, sy, h + selHalf + selectedGap);
+      if (sel && sel[0] <= t + EPS && sel[1] > t) next = Math.max(next, sel[1]);
+      // 2. Clear already-placed nodes.
+      const px = m.x + ux * t;
+      const py = m.y + uy * t;
+      for (const q of placedGrid.near(px, py, h + maxHalf + neighborGap, near)) {
+        // Never demand more clearance than the pair already had in the base layout,
+        // so untouched pairs stay exactly where the visitor saw them.
+        const baseSep = Math.max(Math.abs(m.x - q.bx), Math.abs(m.y - q.by)) - (h + q.h);
+        const gap = Math.min(neighborGap, baseSep);
+        const iv = overlapInterval(m.x, m.y, ux, uy, q.x, q.y, h + q.h + gap);
+        if (iv && iv[0] <= t + EPS && iv[1] > t) next = Math.max(next, iv[1]);
+      }
+      // 3. Keep base order with already-placed, locally related neighbours.
+      for (const q of baseGrid.near(m.x, m.y, relReach, relNear)) {
+        if (q === m) continue;
+        const pq = placedOf.get(q);
+        if (!pq) continue;
+        const rel = orderRelation(q, m);
+        if (!rel || rel.sign === 0) continue;
+        const u = rel.axis === "y" ? uy : ux;
+        const cur = rel.axis === "y" ? m.y + uy * t - pq.y : m.x + ux * t - pq.x;
+        const baseDiff = Math.abs(rel.axis === "y" ? m.y - pq.by : m.x - pq.bx);
+        const margin = Math.min(ORDER_MARGIN, baseDiff);
+        if (Math.sign(cur) === rel.sign && Math.abs(cur) >= margin) continue;
+        // Only an outward move in the right direction can restore it.
+        if (Math.abs(u) < EPS || Math.sign(u) !== rel.sign) continue;
+        const need = ((rel.axis === "y" ? pq.y - m.y : pq.x - m.x) + rel.sign * margin) / u;
+        next = Math.max(next, need);
+      }
+      if (next <= t + EPS) break;
+      t = next;
     }
-    const push = desired - d;
-    move(m, m.x + ux * push, m.y + uy * push);
+    const x = m.x + ux * t;
+    const y = m.y + uy * t;
+    const placed = { x, y, h, bx: m.x, by: m.y };
+    placedGrid.insert(placed, x, y);
+    placedOf.set(m, placed);
+    if (t > EPS) out.push({ node: m, ox: m.x, oy: m.y, dx: x - m.x, dy: y - m.y });
   });
-  // Total enrolment cap: the orbit set plus at most `cascadeCap` extra nodes.
-  const enrolCap = order.length + cascadeCap;
-
-  const pairDirection = (a: N, b: N, px: number, py: number, index: number): [number, number] => {
-    const rx = px - sx;
-    const ry = py - sy;
-    const rl = Math.hypot(rx, ry);
-    if (rl > EPS) return [rx / rl, ry / rl];
-    return tieDirection(a, b, index);
-  };
-
-  const cell = Math.max(4, 2 * maxHalf + Math.max(selectedGap, neighborGap));
-  const buildGrid = () => {
-    const g = new Grid<N>(cell);
-    for (const { m } of others) {
-      const p = at(m);
-      g.insert(m, p.x, p.y);
-    }
-    return g;
-  };
-  const scratch: N[] = [];
-
-  // Step 2 — bounded local relaxation on rendered squares.
-  for (let iter = 0; iter < maxIterations; iter++) {
-    let changed = false;
-    const grid = buildGrid();
-    const active = [...order];
-    for (let ai = 0; ai < active.length; ai++) {
-      const a = active[ai]!;
-      // a vs selected (selected is fixed; a moves the full deficit outward).
-      {
-        const pa = at(a);
-        const dx = pa.x - sx;
-        const dy = pa.y - sy;
-        const deficit = squareSeparationDeficit(dx, dy, a.side / 2, selHalf, selectedGap);
-        if (deficit > 0) {
-          const dist = Math.hypot(dx, dy);
-          const [ux, uy] = dist < EPS ? tieDirection(a, selected, ai) : [dx / dist, dy / dist];
-          move(a, pa.x + ux * deficit, pa.y + uy * deficit);
-          changed = true;
-        }
-      }
-      const pa0 = at(a);
-      const candidates = grid.near(pa0.x, pa0.y, a.side / 2 + maxHalf + neighborGap, scratch);
-      candidates.sort((p, q) => rank.get(p)! - rank.get(q)!);
-      for (const b of candidates) {
-        if (b === a) continue;
-        const pa = at(a);
-        const pb = at(b);
-        const dx = pb.x - pa.x;
-        const dy = pb.y - pa.y;
-        const deficit = squareSeparationDeficit(dx, dy, a.side / 2, b.side / 2, neighborGap);
-        if (deficit <= 0) continue;
-        const dist = Math.hypot(dx, dy);
-        const [ux, uy] = dist < EPS ? pairDirection(a, b, pa.x, pa.y, ai) : [dx / dist, dy / dist];
-        const bMoved = pos.has(b);
-        if (!bMoved && order.length >= enrolCap) {
-          // Cap reached: keep the untouched node fixed; move `a` away instead.
-          move(a, pa.x - ux * deficit, pa.y - uy * deficit);
-          changed = true;
-          continue;
-        }
-        // The node farther from the selected avatar moves more (keeps motion outward).
-        const da = Math.hypot(pa.x - sx, pa.y - sy);
-        const db = Math.hypot(pb.x - sx, pb.y - sy);
-        const wb = !bMoved ? 0.5 : db >= da ? 0.7 : 0.3;
-        const wa = 1 - wb;
-        move(a, pa.x - ux * deficit * wa, pa.y - uy * deficit * wa);
-        move(b, pb.x + ux * deficit * wb, pb.y + uy * deficit * wb);
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-
-  // Step 3 — guarantee. If the iteration cap left any rendered overlap involving
-  // a moved node, settle moved nodes one by one, nearest first, sliding each
-  // outward along its ray from the selected avatar until it clears the selected
-  // square and every already-settled or untouched node. Terminates: each step
-  // jumps strictly past the blocking square, and there are finitely many.
-  // Largest separation deficit for `n` at (x, y) against the selected square,
-  // untouched nodes (static grid) and already-settled moved nodes (0 = clear).
-  const collidesAt = (n: N, x: number, y: number, fixedGrid: Grid<N>, settledGrid: Grid<N>): number => {
-    let worst = squareSeparationDeficit(x - sx, y - sy, n.side / 2, selHalf, selectedGap);
-    const r = n.side / 2 + maxHalf + neighborGap;
-    for (const g of [fixedGrid, settledGrid]) {
-      for (const b of g.near(x, y, r, scratch)) {
-        if (b === n) continue;
-        const pb = at(b);
-        const def = squareSeparationDeficit(pb.x - x, pb.y - y, n.side / 2, b.side / 2, neighborGap);
-        if (def > worst) worst = def;
-      }
-    }
-    return worst;
-  };
-  const anyResidual = () => {
-    const grid = buildGrid();
-    for (const a of order) {
-      const pa = at(a);
-      if (squareSeparationDeficit(pa.x - sx, pa.y - sy, a.side / 2, selHalf, selectedGap) > 0) return true;
-      for (const b of grid.near(pa.x, pa.y, a.side / 2 + maxHalf + neighborGap, scratch)) {
-        if (b === a) continue;
-        const pb = at(b);
-        if (squareSeparationDeficit(pb.x - pa.x, pb.y - pa.y, a.side / 2, b.side / 2, neighborGap) > 0) return true;
-      }
-    }
-    return false;
-  };
-  if (anyResidual()) {
-    const fixedGrid = new Grid<N>(cell);
-    for (const { m } of others) if (!pos.has(m)) fixedGrid.insert(m, m.x, m.y);
-    const settledGrid = new Grid<N>(cell);
-    const sequence = [...order].sort((p, q) => {
-      const pp = at(p);
-      const qq = at(q);
-      return Math.hypot(pp.x - sx, pp.y - sy) - Math.hypot(qq.x - sx, qq.y - sy) || rank.get(p)! - rank.get(q)!;
-    });
-    for (let si = 0; si < sequence.length; si++) {
-      const n = sequence[si]!;
-      let { x, y } = at(n);
-      const rl = Math.hypot(x - sx, y - sy);
-      const [ux, uy] = rl > EPS ? [(x - sx) / rl, (y - sy) / rl] : tieDirection(n, selected, si);
-      // Untouched nodes never move and settled nodes are final, so `n` only
-      // needs those two grids; not-yet-settled moved nodes are ignored.
-      const minStep = Math.max(0.5, n.side / 4);
-      for (let guard = 0; guard < 4096; guard++) {
-        const deficit = collidesAt(n, x, y, fixedGrid, settledGrid);
-        if (deficit <= 0) break;
-        const step = Math.max(deficit, minStep);
-        x += ux * step;
-        y += uy * step;
-      }
-      pos.set(n, { x, y });
-      settledGrid.insert(n, x, y);
-    }
-  }
-
-  return order.map((n) => {
-    const p = pos.get(n)!;
-    return { node: n, ox: n.x, oy: n.y, dx: p.x - n.x, dy: p.y - n.y };
-  });
+  return out;
 }
 
 /** All overlapping rendered-square pairs after applying `displaced` (for tests/diagnostics). */

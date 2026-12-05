@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeSelectionDisplacement,
   findRenderedOverlaps,
+  orderRelation,
   squareSeparationDeficit,
   squaresOverlap,
   type DisplaceableNode,
@@ -188,43 +189,107 @@ function crowdedOrbit(spacing = 10, side = 8, radius = 260): N[] {
   return nodes;
 }
 
-test("crowded orbit: enrolment is bounded by orbit set + cap, result has zero overlaps, time bounded", () => {
+test("crowded lattice (zero slack): no overlaps, no order flips, bounded time", () => {
+  // Synthetic worst case: 2px gaps everywhere, so room can only be made by an
+  // outward wave. Real clouds have force-layout slack and the wave stays local.
   const nodes = crowdedOrbit();
   const sel = nodes[0]!;
-  const orbitReach = (Math.SQRT2 * 35 + 0.6) * OPTS.orbitMultiplier + Math.SQRT2 * 4 + 0.6 + OPTS.selectedGap;
-  const orbitCount = nodes.filter((n) => n !== sel && Math.hypot(n.x, n.y) < orbitReach).length;
-  assert.ok(orbitCount > 60, `orbit is genuinely crowded (${orbitCount})`);
-  const cap = 40;
   const t0 = performance.now();
-  const out = computeSelectionDisplacement(nodes, sel, { ...OPTS, maxDisplaced: cap });
+  const out = computeSelectionDisplacement(nodes, sel, OPTS);
   const ms = performance.now() - t0;
-  assert.ok(out.length <= orbitCount + cap, `enrolled ${out.length} <= ${orbitCount} + ${cap}`);
-  assert.deepEqual(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
-  assert.ok(ms < 400, `crowded orbit compute ${ms.toFixed(1)}ms`);
-  // Far lattice nodes untouched.
-  const moved = new Set(out.map((d) => d.node));
-  assert.ok(nodes.filter((n) => Math.hypot(n.x, n.y) > 200 && moved.has(n)).length === 0, "edge of lattice untouched");
+  assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
+  assert.equal(orderFlips(nodes, sel, out).length, 0);
+  assert.ok(ms < 400, `lattice compute ${ms.toFixed(1)}ms`);
 });
 
-test("iteration cap cannot leave residual overlaps (final settle guarantees separation)", () => {
-  for (const maxIterations of [0, 1, 2]) {
-    for (const [name, nodes] of [
-      ["crowded", crowdedOrbit(10, 8, 120)],
-      ["scene", scene(77, 60, 300)],
-    ] as const) {
-      const sel = nodes[0]!;
-      const out = computeSelectionDisplacement(nodes, sel, { ...OPTS, maxIterations });
-      const overlaps = findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out);
-      assert.equal(overlaps.length, 0, `${name} maxIterations=${maxIterations}`);
-      // Selected clearance (gap) also holds.
-      for (const d of out) {
-        assert.ok(
-          !squaresOverlap(sel.x, sel.y, OPTS.selectedSide, d.ox + d.dx, d.oy + d.dy, d.node.side, OPTS.selectedGap),
-          `${name} ${d.node.handle} keeps selected gap`
-        );
+test("deprecated tuning options (iterations / caps / orbit multiplier) do not change the result", () => {
+  const nodes = scene(77, 60, 300);
+  const sel = nodes[0]!;
+  const ref = computeSelectionDisplacement(nodes, sel, { selectedSide: 70, selectedGap: 8, neighborGap: 2 });
+  for (const extra of [{ maxIterations: 0 }, { maxIterations: 1 }, { maxDisplaced: 3 }, { orbitMultiplier: 1.12 }]) {
+    const out = computeSelectionDisplacement(nodes, sel, { ...OPTS, ...extra });
+    assert.deepEqual(out.map((d) => [d.node.handle, d.dx, d.dy]), ref.map((d) => [d.node.handle, d.dx, d.dy]));
+    assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Local order preservation (owner report: a neighbour leapt above the portrait
+// that was above it when a nearby small avatar grew).
+
+/** Dense heterogeneous single cluster: heavy-tailed sizes packed with force-layout-like slack. */
+function denseCluster(seed: number, count = 45): N[] {
+  const rnd = mulberry32(seed);
+  const nodes: N[] = [];
+  const sides = Array.from({ length: count }, () => 6 + 64 * rnd() ** 3).sort((a, b) => b - a);
+  for (const side of sides) {
+    for (let k = 0; k < 4000; k++) {
+      const r = 6 * Math.sqrt(k) * (0.7 + 0.6 * rnd());
+      const ang = rnd() * 2 * Math.PI;
+      const n = { handle: `u${nodes.length}`, x: r * Math.cos(ang) * 0.55, y: r * Math.sin(ang), side };
+      if (nodes.every((m) => Math.hypot(n.x - m.x, n.y - m.y) > (Math.SQRT2 * (n.side + m.side)) / 2 * 1.05 + 1)) {
+        nodes.push(n);
+        break;
       }
-      const again = computeSelectionDisplacement(nodes, sel, { ...OPTS, maxIterations });
-      assert.deepEqual(again.map((d) => [d.dx, d.dy]), out.map((d) => [d.dx, d.dy]), "deterministic under cap");
     }
   }
+  return nodes;
+}
+
+/** Locally ordered pairs (stacked or side-by-side, nearby) whose order the selection reversed. */
+function orderFlips(nodes: N[], sel: N, out: ReturnType<typeof computeSelectionDisplacement<N>>) {
+  const off = new Map(out.map((d) => [d.node, d]));
+  const at = (n: N) => ({ x: n.x + (off.get(n)?.dx ?? 0), y: n.y + (off.get(n)?.dy ?? 0) });
+  const flips: Array<[string, string]> = [];
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i]!;
+      const b = nodes[j]!;
+      if (a === sel || b === sel) continue;
+      const rel = orderRelation(a, b);
+      if (!rel || rel.sign === 0) continue;
+      const pa = at(a);
+      const pb = at(b);
+      if (Math.sign(rel.axis === "y" ? pb.y - pa.y : pb.x - pa.x) !== rel.sign) flips.push([a.handle, b.handle]);
+    }
+  }
+  return flips;
+}
+
+test("dense heterogeneous clusters: no neighbour leapfrogs another for ANY selected avatar", () => {
+  let selections = 0;
+  let worstMove = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const nodes = denseCluster(seed);
+    for (const sel of nodes) {
+      selections++;
+      const out = computeSelectionDisplacement(nodes, sel, OPTS);
+      assert.deepEqual(orderFlips(nodes, sel, out), [], `seed ${seed} selected ${sel.handle}`);
+      assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0, `overlap seed ${seed} ${sel.handle}`);
+      for (const d of out) worstMove = Math.max(worstMove, Math.hypot(d.dx, d.dy));
+    }
+  }
+  assert.ok(selections > 400);
+  assert.ok(worstMove < 70, `no remote relocation (worst move ${worstMove.toFixed(1)})`);
+});
+
+test("larger nearer neighbour does not pass beside the smaller portrait above it", () => {
+  // Geometry from an observed crossover: A (larger) is nearer the selected avatar
+  // and moves up-right; B (smaller) sits just above A, slightly further out.
+  const sel: N = { handle: "sel", x: 0, y: 0, side: 8 };
+  const A: N = { handle: "A", x: 26.1, y: -29.0, side: 15 };
+  const B: N = { handle: "B", x: 24.9, y: -46.8, side: 7 };
+  const nodes = [sel, A, B];
+  assert.deepEqual(orderRelation(A, B), { axis: "y", sign: -1 }, "B is stacked above A at base");
+  const out = computeSelectionDisplacement(nodes, sel, OPTS);
+  assert.deepEqual(orderFlips(nodes, sel, out), []);
+  assert.deepEqual(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out), []);
+});
+
+test("pairs already tighter than neighborGap at base are left exactly where they were", () => {
+  const sel: N = { handle: "sel", x: 0, y: 0, side: 10 };
+  const far1: N = { handle: "far1", x: 500, y: 500, side: 30 };
+  const far2: N = { handle: "far2", x: 531, y: 500, side: 30 }; // 1 unit apart (< neighborGap 2)
+  const out = computeSelectionDisplacement([sel, far1, far2], sel, OPTS);
+  assert.deepEqual(out, []);
 });

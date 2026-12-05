@@ -4,8 +4,11 @@
  *
  * Each layer owns: the selected node, its target scale, its neighbour offsets
  * (always measured from BASE positions), and its own animation progress `u`.
- * Every frame a touched node is drawn at   base + Σ_layers(u · offset)   and each
- * layer's node at   1 + (targetScale − 1) · u.   So on a switch the old avatar
+ * Every frame a touched node is drawn at   base + Σ_layers(w · offset)   with
+ * w = u, except that when the layers' u sum exceeds 1 (mid-switch) the weights are
+ * normalised to w = u / Σu — a convex blend of base and each layer's order-safe
+ * layout, so neighbours keep their local order (see `apply`). Each layer's node is
+ * drawn at   1 + (targetScale − 1) · u   (scale is not normalised). So on a switch the old avatar
  * shrinks while the new one grows, and neighbours glide between the two rings —
  * nothing snaps. Re-selecting a node that is still shrinking promotes its layer
  * back from its current `u` (no size jump). A node leaves the touched set as soon
@@ -100,7 +103,8 @@ export class SelectionTransitions<N extends Positioned> {
   private durationFor(layer: SelectionLayer<N>, toU: number, baseMs: number, worldToScreen: number) {
     const side = Number(layer.node.side) || 0;
     const sideChangePx = Math.abs((layer.targetScale - 1) * side * (toU - layer.u)) * worldToScreen;
-    return selectionDuration(baseMs, sideChangePx);
+    // Enlarge 10% faster; keep the existing gentle shrink timing unchanged.
+    return selectionDuration(baseMs, sideChangePx) * (toU === 1 ? 0.9 : 1);
   }
 
   private animate(layer: SelectionLayer<N>, toU: number, now: number, baseMs: number, worldToScreen: number) {
@@ -186,17 +190,30 @@ export class SelectionTransitions<N extends Positioned> {
     this.apply();
   }
 
-  /** Write composite positions; restore nodes no longer moved by any layer. */
+  /**
+   * Write composite positions; restore nodes no longer moved by any layer.
+   *
+   * When overlapping layers' weights sum to more than 1 (mid-switch: outgoing
+   * shrinking from 1 while incoming grows from 0), they are normalised so the
+   * composite is a CONVEX combination of the base layout and each layer's
+   * settled layout. Every one of those keeps the local above/below and
+   * left/right order, so the blend does too (a plain sum could reverse a pair
+   * both layers push the same way). A single layer (Σu ≤ 1) is unchanged.
+   */
   apply(): void {
     const sum = new Map<N, { dx: number; dy: number }>();
+    let total = 0;
+    for (const l of this.layers()) total += Math.max(0, l.u);
+    const norm = total > 1 ? 1 / total : 1;
     for (const l of this.layers()) {
       if (l.u === 0) continue;
+      const w = l.u * norm;
       for (const d of l.displaced) {
         const acc = sum.get(d.node);
         if (acc) {
-          acc.dx += d.dx * l.u;
-          acc.dy += d.dy * l.u;
-        } else sum.set(d.node, { dx: d.dx * l.u, dy: d.dy * l.u });
+          acc.dx += d.dx * w;
+          acc.dy += d.dy * w;
+        } else sum.set(d.node, { dx: d.dx * w, dy: d.dy * w });
       }
     }
     for (const [n, b] of this.base) {

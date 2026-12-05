@@ -1,12 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SelectionTransitions, type Offset } from "./selectionTransitions.js";
+import { selectionDuration } from "./selectionMotion.js";
 import { computeSelectionDisplacement, findRenderedOverlaps } from "./selectionDisplacement.js";
 
 type N = { handle: string; x: number; y: number; side: number };
 const TIMING = { growMs: 280, shrinkMs: 240, worldToScreen: 1 };
 const SELECTED_SIDE = 70;
 const FRAME = 16;
+
+test("enlargement is another 10% shorter while shrink timing stays unchanged", () => {
+  for (const side of [5, 25, 60]) {
+    const node = { handle: "avatar", x: 0, y: 0, side };
+    const tr = new SelectionTransitions<N>();
+    tr.select(node, 0, TIMING, () => ({ targetScale: 70 / side, displaced: [] }));
+    assert.equal(tr.incoming!.dur, selectionDuration(TIMING.growMs, 70 - side) * 0.9);
+    tr.tick(1000);
+    tr.deselect(1000, TIMING);
+    assert.equal(tr.outgoing[0]!.dur, selectionDuration(TIMING.shrinkMs, 70 - side));
+  }
+});
 
 function cloud(): N[] {
   // Owner-like sparse single cluster: small and large portraits close together.
@@ -213,4 +226,95 @@ test("clear() restores everything immediately", () => {
   tr.clear();
   assert.deepEqual(snap(nodes), base);
   assert.equal(tr.active, false);
+});
+
+test("mid-switch blend never reverses a pair that both layers push the same way (normalised weights)", () => {
+  // b sits 10 units below a. Each layer alone pulls b up by 9 (order kept: gap 1).
+  // The outgoing layer has a large size change (slow shrink, capped 560 ms) and the
+  // incoming one a tiny change (fast ~250 ms grow), so mid-switch u_out + u_in
+  // reaches ~1.6. A plain weighted SUM would then move b up by ~14 -> reversed.
+  const a: N = { handle: "a", x: 0, y: 0, side: 6 };
+  const b: N = { handle: "b", x: 0, y: 10, side: 6 };
+  const p: N = { handle: "p", x: 100, y: 0, side: 6 };
+  const q: N = { handle: "q", x: -100, y: 0, side: 6 };
+  const layer = (targetScale: number) => () => ({
+    targetScale,
+    displaced: [{ node: b, ox: 0, oy: 10, dx: 0, dy: -9 }] as Offset<N>[],
+  });
+  const tr = new SelectionTransitions<N>();
+  tr.select(p, 0, TIMING, layer(60));
+  for (let t = 0; t <= 600; t += FRAME) tr.tick(t);
+  tr.select(q, 600, TIMING, layer(1.01));
+  let minGap = Infinity;
+  let maxWeight = 0;
+  for (let t = 600; t <= 1600; t += FRAME) {
+    tr.tick(t);
+    minGap = Math.min(minGap, b.y - a.y);
+    maxWeight = Math.max(maxWeight, tr.layers().reduce((sum, l) => sum + l.u, 0));
+  }
+  assert.ok(maxWeight > 1.3, `the switch genuinely overlaps layers (max Σu ${maxWeight.toFixed(2)})`);
+  assert.ok(minGap > 0, `b stays below a through the whole switch (min gap ${minGap.toFixed(2)})`);
+  assert.ok(Math.abs(b.y - 1) < 1e-9, "settles at the incoming layer's position");
+});
+
+test("dense cluster: switches and rapid A->B->A keep every local neighbour order on every frame", async () => {
+  const { orderRelation } = await import("./selectionDisplacement.js");
+  let rnd = 20261205;
+  const rand = () => ((rnd = (rnd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  // Dense heterogeneous cluster with force-layout-like slack.
+  const nodes: N[] = [];
+  const sides = Array.from({ length: 45 }, () => 6 + 64 * rand() ** 3).sort((x, y) => y - x);
+  for (const side of sides) {
+    for (let k = 0; k < 4000; k++) {
+      const r = 6 * Math.sqrt(k) * (0.7 + 0.6 * rand());
+      const ang = rand() * 2 * Math.PI;
+      const n = { handle: `u${nodes.length}`, x: r * Math.cos(ang) * 0.55, y: r * Math.sin(ang), side };
+      if (nodes.every((m) => Math.hypot(n.x - m.x, n.y - m.y) > (Math.SQRT2 * (n.side + m.side)) / 2 * 1.05 + 1)) {
+        nodes.push(n);
+        break;
+      }
+    }
+  }
+  const base = snap(nodes);
+  const rels: Array<[N, N, { axis: "x" | "y"; sign: number }]> = [];
+  for (let i = 0; i < nodes.length; i++)
+    for (let j = i + 1; j < nodes.length; j++) {
+      const r = orderRelation(nodes[i]!, nodes[j]!);
+      if (r && r.sign) rels.push([nodes[i]!, nodes[j]!, r]);
+    }
+  const build = (n: N) => () => ({
+    targetScale: Math.max(1, SELECTED_SIDE / n.side),
+    displaced: computeSelectionDisplacement(nodes, n, { selectedSide: SELECTED_SIDE, selectedGap: 8, neighborGap: 2 }) as Offset<N>[],
+  });
+  const flipsNow = () =>
+    rels.filter(([a, b, r]) => Math.sign(r.axis === "y" ? b.y - a.y : b.x - a.x) !== r.sign).length;
+  const small = nodes.filter((n) => n.side <= 30);
+  const tr = new SelectionTransitions<N>();
+  let now = 0;
+  let frames = 0;
+  const step = (count: number) => {
+    for (let i = 0; i < count; i++) {
+      tr.tick((now += FRAME));
+      frames++;
+      assert.equal(flipsNow(), 0, `order flip at frame ${frames}`);
+    }
+  };
+  for (let k = 0; k + 1 < Math.min(small.length, 12); k += 2) {
+    const A = small[k]!;
+    const B = small[k + 1]!;
+    tr.select(A, now, TIMING, build(A));
+    step(30);
+    tr.select(B, now, TIMING, build(B)); // full switch
+    step(30);
+    tr.select(A, now, TIMING, build(A)); // rapid A -> B -> A, interrupted
+    step(4);
+    tr.select(B, now, TIMING, build(B));
+    step(3);
+    tr.select(A, now, TIMING, build(A));
+    step(30);
+  }
+  tr.deselect(now, TIMING);
+  step(40);
+  assert.ok(frames > 300);
+  assert.deepEqual(snap(nodes), base, "exact base after all switches");
 });
