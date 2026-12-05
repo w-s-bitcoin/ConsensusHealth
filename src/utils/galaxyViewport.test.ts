@@ -19,16 +19,20 @@ test("sizeFromContainerRect prefers real element size and rejects invalid", () =
   assert.equal(sizeFromContainerRect(null), null);
 });
 
-test("cloud fit area is shorter and lower using only viewport height", () => {
+test("compact cloud stays centered with fixed room above and below", () => {
   for (const h of [320, 470, 740, 840, 1080]) {
     const area = cloudFitViewport(h);
     assert.ok(area.top >= h * 0.18);
-    assert.ok(area.height >= h * 0.55);
-    assert.equal(area.top + area.height, h);
+    assert.ok(area.height >= h * 0.3);
+    assert.equal(area.top + area.height / 2, h / 2);
+    assert.equal(area.top + area.height + area.top, h);
     assert.deepEqual(cloudFitViewport(h), area);
     const fit = fitTranslationForBounds({ minX: 0, minY: 0, maxX: 100, maxY: 600,
       cw: 900, ch: area.height, fitScale: (area.height - 56) / 600 });
     assert.ok(fit.fitTy + area.top >= area.top + 28 - 0.001);
+    const center = fittedBoundsScreenCenter({ minX: 0, minY: 0, maxX: 100, maxY: 600,
+      fitScale: (area.height - 56) / 600, fitTx: fit.fitTx, fitTy: fit.fitTy + area.top });
+    assert.ok(Math.abs(center.y - h / 2) < 0.001);
   }
 });
 

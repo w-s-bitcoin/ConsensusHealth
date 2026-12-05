@@ -6,11 +6,11 @@
 
 export type Size = { w: number; h: number };
 
-/** Fixed cloud area: leave header-card headroom without reacting to selection or tweet length. */
+/** Center a compact cloud with equal top/bottom room; selection never changes the fit area. */
 export function cloudFitViewport(height: number): { top: number; height: number } {
   const h = Math.max(1, Number(height) || 1);
   const top = Math.max(0, Math.min(h * 0.45, Math.max(180, Math.min(240, h * 0.28))) - 32);
-  return { top, height: Math.max(1, h - top) };
+  return { top, height: Math.max(1, h - 2 * top) };
 }
 
 /** Prefer a real container rect; reject zero/invalid measurements. */

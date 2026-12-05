@@ -129,6 +129,26 @@ function overlaps(rects: Rect[]): Array<[number, number, number, number]> {
 const centre = (r: Rect) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
 const key = (r: Rect) => `${Math.round(centre(r).x)},${Math.round(centre(r).y)}`;
 
+for (const viewport of [{ width: 390, height: 844 }, { width: 1907, height: 931 }]) {
+  test(`compact default cloud is centered with room for the card at ${viewport.width}px`, async ({ page }) => {
+    const base = await openScene(page, viewport.width, viewport.height);
+    const box = (await page.locator('canvas[style*="touch-action: none"]').boundingBox())!;
+    // The fit uses twice the normal portrait side to allow selection growth.
+    const top = Math.min(...base.map((r) => centre(r).y - r.h));
+    const bottom = Math.max(...base.map((r) => centre(r).y + r.h));
+    expect(Math.abs((top + bottom) / 2 - (box.y + box.height / 2))).toBeLessThan(1);
+    const highest = [...base].sort((a, b) => a.y - b.y)[0]!;
+    await page.mouse.click(centre(highest).x, centre(highest).y);
+    await parkPointer(page);
+    const card = page.locator('.selectedUserCard');
+    await expect(card).toBeVisible();
+    const after = await settled(page);
+    const cardBox = (await card.boundingBox())!;
+    expect(Math.min(...after.map((r) => r.y))).toBeGreaterThan(cardBox.y + cardBox.height);
+    expect(await page.locator('canvas[style*="touch-action: none"]').boundingBox()).toEqual(box);
+  });
+}
+
 test("small avatar enlargement starts gently and grows smoothly", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 900 });
   await instrument(page);

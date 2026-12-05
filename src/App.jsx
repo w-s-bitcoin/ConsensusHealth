@@ -5687,7 +5687,7 @@ export default function App() {
 
       const blobW = Math.max(1, maxX - minX);
       const blobH = Math.max(1, maxY - minY);
-      // Keep the canvas full-size. Only fit the cloud into a shorter, lower area;
+      // Keep the canvas full-size. Fit the cloud into a shorter, centered area;
       // this area never changes when an avatar/card/explanation is selected.
       const cloudViewport = cloudFitViewport(ch);
       const pad = 28;
