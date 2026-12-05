@@ -62,6 +62,7 @@ import {
   statisticsActionLabel,
   statisticsModalCopy,
 } from "./config/proposals";
+import { computeSelectionDisplacement as computeLocalSelectionDisplacement } from "./utils/selectionDisplacement";
 import {
   stanceColor as presentationStanceColor,
   stanceLabel,
@@ -153,6 +154,7 @@ import {
 import {
   defaultUserCamera,
   fitTranslationForBounds,
+  cloudFitViewport,
   observeContainerSize,
   sizeFromContainerRect,
 } from "./utils/galaxyViewport";
@@ -698,6 +700,8 @@ function sideFromFollowers(followers, minSide = 6, maxSide = 70) {
 // reverting fully on deselect. Matches `sideFromFollowers` max (70).
 const SELECTED_TARGET_SIDE = 70;
 const SELECTED_GAP_PX = 8;
+/** Clearance between displaced neighbours (and anything they are pushed onto). */
+const SELECTION_NEIGHBOR_GAP_PX = 2;
 const SELECTED_FX_GROW_MS = 280;
 const SELECTED_FX_SHRINK_MS = 240;
 
@@ -3495,39 +3499,17 @@ export default function App() {
     fx.displaced = [];
   }
 
+  // Selected avatar grows to `targetSide`; neighbours are pushed locally so no
+  // rendered square overlaps (selected vs neighbour AND neighbour vs neighbour).
+  // Deterministic and pure: offsets are relative to base positions (no drift).
   function computeSelectionDisplacement(node, targetSide = SELECTED_TARGET_SIDE) {
-    const nodes = nodesRef.current || [];
-    const targetHalf = Math.max(1, targetSide) / 2;
-    // Mirror the force-sim collision radius so the ring of space matches what a
-    // real top-follower account carves out (diagonal bounding circle + the max
-    // influence multiplier), plus a small extra orbit gap.
-    const selectedCollideR =
-      (Math.SQRT2 * targetHalf + 0.6) * collisionRadiusMultiplier(1);
-    const out = [];
-    for (const m of nodes) {
-      if (m === node) continue;
-      const dx0 = m.x - node.x;
-      const dy0 = m.y - node.y;
-      let dist = Math.hypot(dx0, dy0);
-      const mHalf = m.half || m.side / 2 || 0;
-      const mCollideR = Math.SQRT2 * mHalf + 0.6;
-      const desired = selectedCollideR + mCollideR + SELECTED_GAP_PX;
-      if (dist >= desired) continue;
-      let ux;
-      let uy;
-      if (dist < 1e-3) {
-        const ang = Math.random() * Math.PI * 2;
-        ux = Math.cos(ang);
-        uy = Math.sin(ang);
-        dist = 0;
-      } else {
-        ux = dx0 / dist;
-        uy = dy0 / dist;
-      }
-      const push = desired - dist;
-      out.push({ node: m, ox: m.x, oy: m.y, dx: ux * push, dy: uy * push });
-    }
-    return out;
+    return computeLocalSelectionDisplacement(nodesRef.current || [], node, {
+      selectedSide: Math.max(1, targetSide),
+      selectedGap: SELECTED_GAP_PX,
+      neighborGap: SELECTION_NEIGHBOR_GAP_PX,
+      // Mirror the force-sim collision radius so the orbit matches the original style.
+      orbitMultiplier: collisionRadiusMultiplier(1),
+    });
   }
 
   function applySelectionU(u) {
@@ -3574,9 +3556,18 @@ export default function App() {
 
   function beginSelectionGrow(node) {
     const fx = selectionFxRef.current;
-    if (fx.handle && fx.node && fx.node !== node) {
-      // Switching selection: drop the previous ring before opening a new one.
-      restoreSelectionDisplacementImmediate();
+    const sameNode = Boolean(fx.handle) && fx.node === node;
+    if (fx.rafId) {
+      cancelAnimationFrame(fx.rafId);
+      fx.rafId = 0;
+    }
+    // ALWAYS return every displaced node to its base position before recomputing,
+    // so offsets are measured from the true layout. Reselecting the same avatar
+    // mid-shrink (or mid-grow) previously recomputed from partly displaced
+    // positions and accumulated drift.
+    restoreSelectionDisplacementImmediate();
+    if (!sameNode) {
+      // Switching selection (or first selection): start the new ring from rest.
       fx.u = 0;
       fx.scale = 1;
     }
@@ -3588,6 +3579,9 @@ export default function App() {
     const selectedTarget = sparseSelectedTargetSide(nodes.length, shortSide, fit, SELECTED_TARGET_SIDE);
     fx.targetScale = Math.max(1, selectedTarget / Math.max(1, node.side || 1));
     fx.displaced = computeSelectionDisplacement(node, selectedTarget);
+    // Same avatar: resume from the current progress so there is no visual jump
+    // (the recomputed offsets are identical because they come from base positions).
+    if (sameNode && fx.u > 0) applySelectionU(fx.u);
     animateSelectionTo(1, SELECTED_FX_GROW_MS);
   }
 
@@ -5798,7 +5792,8 @@ export default function App() {
         cameraInteractingRef.current ||
         suppressStarfieldRef.current ||
         filterMotionActive) &&
-      frozenFitRef.current;
+      frozenFitRef.current &&
+      frozenFitRef.current.cw === cw && frozenFitRef.current.ch === ch;
 
     let fitScale;
     let fitTx;
@@ -5835,8 +5830,11 @@ export default function App() {
 
       const blobW = Math.max(1, maxX - minX);
       const blobH = Math.max(1, maxY - minY);
+      // Keep the canvas full-size. Only fit the cloud into a shorter, lower area;
+      // this area never changes when an avatar/card/explanation is selected.
+      const cloudViewport = cloudFitViewport(ch);
       const pad = 28;
-      let nextFitScale = Math.min((cw - pad * 2) / blobW, (ch - pad * 2) / blobH) * 0.96;
+      let nextFitScale = Math.min((cw - pad * 2) / blobW, (cloudViewport.height - pad * 2) / blobH) * 0.96;
       let maxNodeSide = 1;
       let visibleFitCount = 0;
       for (const n of fitNodes) {
@@ -5860,10 +5858,11 @@ export default function App() {
         maxX,
         maxY,
         cw,
-        ch,
+        ch: cloudViewport.height,
         fitScale,
       }));
-      frozenFitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy };
+      fitTy += cloudViewport.top;
+      frozenFitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy, cw, ch };
     }
 
     fitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy };
@@ -6932,6 +6931,64 @@ export default function App() {
               />
             </Suspense>
           ) : null}
+          {!showOverview && !showNameTheFork && selectedHandle ? (
+            <div
+              className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="selectedUserCard__identity">
+                <img
+                  src={selectedHeaderAvatarSrc}
+                  alt=""
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const fallback = missingAvatarSrcUrl();
+                    if (canonicalAvatarSrc(e.currentTarget.src) !== fallback) e.currentTarget.src = fallback;
+                  }}
+                  className="selectedUserCard__avatar"
+                />
+                <div className="selectedUserCard__meta">
+                  <a
+                    href={`https://x.com/${encodeURIComponent(selectedHandle)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="selectedUserCard__handle"
+                    title="Open profile on X"
+                  >
+                    @{selectedHandle}
+                  </a>
+                  <span
+                    className="selectedUserCard__stance"
+                    style={{
+                      color: stanceHeaderColor(selectedHeaderStance, activeProposal),
+                      textTransform: activeProposal?.bipNumber == null ? "none" : undefined,
+                    }}
+                  >
+                    {stanceLabel(activeProposal, selectedHeaderStance) || selectedHeaderStance || "unlabeled"}
+                  </span>
+                </div>
+              </div>
+              {selectedHeaderExplanation ? (
+                <div className="selectedUserCard__explanation">
+                  <div className="selectedUserCard__explanationLabel">Stance explanation</div>
+                  <div className="selectedUserCard__explanationText">
+                    {String(selectedHeaderExplanation.tweet_text || "")}
+                  </div>
+                  <a
+                    className="selectedUserCard__explanationLink"
+                    href={selectedHeaderExplanation.canonical_url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View post on X
+                  </a>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <div className="appHeader__controls" style={styles.controls}>
           <div style={styles.accountBar}>
@@ -7263,65 +7320,6 @@ export default function App() {
           </div>
         </div>
       </div>
-
-      {!showOverview && !showNameTheFork && selectedHandle ? (
-        <div
-          className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
-          role="status"
-          aria-live="polite"
-        >
-          <div className="selectedUserCard__identity">
-            <img
-              src={selectedHeaderAvatarSrc}
-              alt=""
-              loading="eager"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                const fallback = missingAvatarSrcUrl();
-                if (canonicalAvatarSrc(e.currentTarget.src) !== fallback) e.currentTarget.src = fallback;
-              }}
-              className="selectedUserCard__avatar"
-            />
-            <div className="selectedUserCard__meta">
-              <a
-                href={`https://x.com/${encodeURIComponent(selectedHandle)}`}
-                target="_blank"
-                rel="noreferrer"
-                className="selectedUserCard__handle"
-                title="Open profile on X"
-              >
-                @{selectedHandle}
-              </a>
-              <span
-                className="selectedUserCard__stance"
-                style={{
-                  color: stanceHeaderColor(selectedHeaderStance, activeProposal),
-                  textTransform: activeProposal?.bipNumber == null ? "none" : undefined,
-                }}
-              >
-                {stanceLabel(activeProposal, selectedHeaderStance) || selectedHeaderStance || "unlabeled"}
-              </span>
-            </div>
-          </div>
-          {selectedHeaderExplanation ? (
-            <div className="selectedUserCard__explanation">
-              <div className="selectedUserCard__explanationLabel">Stance explanation</div>
-              <div className="selectedUserCard__explanationText">
-                {String(selectedHeaderExplanation.tweet_text || "")}
-              </div>
-              <a
-                className="selectedUserCard__explanationLink"
-                href={selectedHeaderExplanation.canonical_url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                View post on X
-              </a>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
 
       <div style={styles.main}>
         <div

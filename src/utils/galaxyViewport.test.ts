@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   defaultUserCamera,
+  cloudFitViewport,
   fittedBoundsScreenCenter,
   fitTranslationForBounds,
   observeContainerSize,
@@ -16,6 +17,19 @@ test("sizeFromContainerRect prefers real element size and rejects invalid", () =
   assert.deepEqual(sizeFromContainerRect({ width: 1280, height: 844 }), { w: 1280, h: 844 });
   assert.equal(sizeFromContainerRect({ width: 0, height: 800 }), null);
   assert.equal(sizeFromContainerRect(null), null);
+});
+
+test("cloud fit area is shorter and lower using only viewport height", () => {
+  for (const h of [320, 470, 740, 840, 1080]) {
+    const area = cloudFitViewport(h);
+    assert.ok(area.top >= h * 0.2);
+    assert.ok(area.height >= h * 0.55);
+    assert.equal(area.top + area.height, h);
+    assert.deepEqual(cloudFitViewport(h), area);
+    const fit = fitTranslationForBounds({ minX: 0, minY: 0, maxX: 100, maxY: 600,
+      cw: 900, ch: area.height, fitScale: (area.height - 56) / 600 });
+    assert.ok(fit.fitTy + area.top >= area.top + 28 - 0.001);
+  }
 });
 
 test("observeContainerSize measures when target mounts and cleans up", () => {

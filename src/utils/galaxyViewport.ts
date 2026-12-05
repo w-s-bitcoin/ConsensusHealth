@@ -6,6 +6,13 @@
 
 export type Size = { w: number; h: number };
 
+/** Fixed cloud area: leave header-card headroom without reacting to selection or tweet length. */
+export function cloudFitViewport(height: number): { top: number; height: number } {
+  const h = Math.max(1, Number(height) || 1);
+  const top = Math.min(h * 0.45, Math.max(180, Math.min(240, h * 0.28)));
+  return { top, height: Math.max(1, h - top) };
+}
+
 /** Prefer a real container rect; reject zero/invalid measurements. */
 export function sizeFromContainerRect(rect: { width: number; height: number } | null | undefined): Size | null {
   if (!rect) return null;
