@@ -7137,23 +7137,6 @@ export default function App() {
                   <span>Equal avatar size</span>
                   <span style={styles.optionsState}>{equalAvatarSizeEnabled ? "ON" : "OFF"}</span>
                 </label>
-                {isPrivilegedEditor ? (
-                  <>
-                    <label style={styles.optionsItem}>
-                      <input
-                        type="checkbox"
-                        checked={manualEditMode}
-                        onChange={(e) => {
-                          const enabled = e.target.checked;
-                          if (enabled) stopHistoryPlayback();
-                          setManualEditMode(enabled);
-                        }}
-                      />
-                      <span>Edit positions on graph</span>
-                      <span style={styles.optionsState}>{manualEditMode ? "ON" : "OFF"}</span>
-                    </label>
-                  </>
-                ) : null}
                 <label style={styles.optionsItem}>
                   <input
                     type="checkbox"

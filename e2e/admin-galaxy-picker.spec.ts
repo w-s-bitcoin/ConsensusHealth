@@ -155,6 +155,7 @@ test.describe("admin galaxy picker", () => {
     await page.getByRole("button", { name: "Options" }).click();
     await expect(page.getByRole("checkbox", { name: "With explanations" })).toBeVisible();
     await expect(page.getByText("Set user position…")).toHaveCount(0);
+    await expect(page.getByRole("checkbox", { name: /Edit positions on graph/ })).toHaveCount(0);
     // Display filter hides the pleb from the graph; the picker still lists them.
     await page.getByRole("checkbox", { name: /^Influencers/ }).check();
     await page.getByRole("button", { name: "Options" }).click();
