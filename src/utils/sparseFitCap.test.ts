@@ -100,6 +100,26 @@ test("App draw path applies sparse fit cap and glow footprint", () => {
   assert.match(appSrc, /from "\.\/utils\/sparseFitCap"/);
 });
 
+test("large dense-cloud avatars grow by 25% instead of stopping at 70", () => {
+  for (const shortSide of [390, 900]) {
+    for (const baseSide of [60, 70, 100]) {
+      const target = sparseSelectedTargetSide(150, shortSide, 1, 70, baseSide);
+      assert.equal(target, baseSide * 1.25);
+    }
+    assert.equal(sparseSelectedTargetSide(150, shortSide, 1, 70, 10), 70);
+  }
+});
+
+test("relative selection growth still respects the sparse comfort cap", () => {
+  for (const shortSide of [390, 900]) {
+    const baseSide = 70;
+    const fit = sparseMaxOnScreenAvatarPx(1, shortSide) / baseSide;
+    const target = sparseSelectedTargetSide(1, shortSide, fit, 70, baseSide);
+    assert.ok(target > baseSide);
+    assert.ok(target * fit <= sparseMaxOnScreenAvatarPx(1, shortSide) * 1.12 + 1e-6);
+  }
+});
+
 test("effective scale with non-1 camera multiplier stays under sparse cap for 1/2/4 users", () => {
   const maxSide = 70;
   const hugeFit = 12;

@@ -94,15 +94,17 @@ export function sparseEffectiveAvatarPx(
   return side * fit * safeMul;
 }
 
-/** Selection growth should stay near the same sparse comfort band. */
+/** Grow large portraits too, while retaining the sparse-scene comfort cap. */
 export function sparseSelectedTargetSide(
   nodeCount: number,
   shortViewportSide: number,
   fitScale: number,
-  fallbackWorldSide = 70
+  fallbackWorldSide = 70,
+  baseWorldSide = 0
 ): number {
+  const target = Math.max(fallbackWorldSide, baseWorldSide * 1.25);
   const scale = Number(fitScale);
-  if (!Number.isFinite(scale) || scale <= 0) return fallbackWorldSide;
+  if (!Number.isFinite(scale) || scale <= 0) return target;
   const maxPx = sparseMaxOnScreenAvatarPx(nodeCount, shortViewportSide) * 1.12;
-  return Math.min(fallbackWorldSide, maxPx / scale);
+  return Math.min(target, maxPx / scale);
 }

@@ -3616,7 +3616,9 @@ export default function App() {
       const nodes = nodesRef.current || [];
       const fit = fitRef.current?.scale || 1;
       const shortSide = Math.min(w || 800, h || 600);
-      const selectedTarget = sparseSelectedTargetSide(nodes.length, shortSide, fit, SELECTED_TARGET_SIDE);
+      const selectedTarget = Math.max(node.side || 1, sparseSelectedTargetSide(
+        nodes.length, shortSide, fit, SELECTED_TARGET_SIDE, node.side || 1
+      ));
       return {
         targetScale: Math.max(1, selectedTarget / Math.max(1, node.side || 1)),
         displaced: computeSelectionDisplacement(node, selectedTarget),
@@ -5649,6 +5651,7 @@ export default function App() {
           ictx.rect(drawX, drawY, sidePx, sidePx);
         }
         ictx.clip();
+        ictx.imageSmoothingQuality = "high";
         ictx.drawImage(img, drawX, drawY, sidePx, sidePx);
         ictx.restore();
       } else {
@@ -5768,6 +5771,7 @@ export default function App() {
           ctx.rect(drawX, drawY, drawSide, drawSide);
         }
         ctx.clip();
+        ctx.imageSmoothingQuality = "high";
         ctx.drawImage(img, drawX, drawY, drawSide, drawSide);
         ctx.restore();
       } else {
@@ -6218,6 +6222,9 @@ export default function App() {
           ctx.rect(drawX, drawY, drawSide, drawSide);
         }
         ctx.clip();
+        // Preserve photo detail when a large source is reduced to an avatar.
+        // Keep this inside the avatar save/restore: glows and layers are unchanged.
+        ctx.imageSmoothingQuality = "high";
         ctx.drawImage(img, drawX, drawY, drawSide, drawSide);
         ctx.restore();
       } else {
@@ -6452,6 +6459,7 @@ export default function App() {
             ctx.rect(drawX, drawY, sidePx, sidePx);
           }
           ctx.clip();
+          ctx.imageSmoothingQuality = "high";
           ctx.drawImage(img, drawX, drawY, sidePx, sidePx);
           ctx.restore();
         } else {
