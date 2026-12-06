@@ -962,6 +962,30 @@ async function loadAccounts(proposalId = DEFAULT_PROPOSAL_ID, signal) {
   return merged;
 }
 
+// Hover/focus prefetch of a galaxy's roster so switching feels instant. One
+// in-flight or settled result per proposal, used once and only while fresh;
+// anything older (or a failed prefetch) falls back to a normal load.
+const ACCOUNTS_PREFETCH_TTL_MS = 30_000;
+const accountsPrefetch = new Map(); // proposalId -> { at, promise }
+
+function prefetchProposalAccounts(proposalId) {
+  if (!proposalId) return;
+  const hit = accountsPrefetch.get(proposalId);
+  if (hit && performance.now() - hit.at < ACCOUNTS_PREFETCH_TTL_MS) return;
+  accountsPrefetch.set(proposalId, {
+    at: performance.now(),
+    promise: loadAccounts(proposalId).catch(() => null),
+  });
+}
+
+async function takePrefetchedAccounts(proposalId) {
+  const hit = accountsPrefetch.get(proposalId);
+  if (!hit) return null;
+  accountsPrefetch.delete(proposalId);
+  if (performance.now() - hit.at >= ACCOUNTS_PREFETCH_TTL_MS) return null;
+  return hit.promise;
+}
+
 /**
  * Mount-aware container size: observe the live DOM node in state so when the
  * loading screen unmounts and the graph wrapper mounts, ResizeObserver rebinds.
@@ -1025,6 +1049,10 @@ export default function App() {
   }, [isFirefoxBrowser, isChromiumBrowser]);
 
   const [loading, setLoading] = useState(true);
+  // True once any galaxy has rendered. After that, switching galaxies keeps the
+  // app shell (header, nav, canvas) mounted and shows an in-canvas loading state
+  // instead of swapping the whole page for the full-screen "Loading data…" view.
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [err, setErr] = useState("");
   const [errRequestId, setErrRequestId] = useState("");
   const [accounts, setAccounts] = useState([]);
@@ -3039,6 +3067,7 @@ export default function App() {
     if (!proposalAccessReady) return undefined;
     if (showOverview) {
       setLoading(false);
+      setHasLoadedOnce(true);
       setErr("");
       return undefined;
     }
@@ -3052,6 +3081,26 @@ export default function App() {
     if (proposalReloadAbortRef.current) proposalReloadAbortRef.current.abort();
     const controller = new AbortController();
     proposalReloadAbortRef.current = controller;
+    // Switching galaxies: drop the previous proposal's roster right away. Keeping
+    // it until the new fetch resolves painted the old galaxy's voters under the
+    // new title, recoloured with the new proposal's stance palette. Same-proposal
+    // reloads (dataReloadToken) keep the current roster on screen.
+    if (accountsProposalRef.current && accountsProposalRef.current !== proposalId) {
+      accountsProposalRef.current = "";
+      setAccounts([]);
+      setLabels({});
+      // The canvas stays mounted across the switch and the layout effect skips
+      // while loading, so wipe the old nodes here or they keep painting.
+      interruptFilterTransition();
+      if (simRef.current) {
+        simRef.current.stop();
+        simRef.current = null;
+      }
+      nodesRef.current = [];
+      prevFilterMembershipKeyRef.current = null;
+      onNodeRosterRebuilt();
+      scheduleDraw();
+    }
     (async () => {
       try {
         setLoading(true);
@@ -3072,7 +3121,8 @@ export default function App() {
         }
         const apiStarted = performance.now();
         perfMark("accounts-load-start");
-        const cleanedAccounts = await loadAccounts(proposalId, controller.signal);
+        const cleanedAccounts =
+          (await takePrefetchedAccounts(proposalId)) ?? (await loadAccounts(proposalId, controller.signal));
         if (dead || controller.signal.aborted) return;
         const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
         perfSetMs("lastApiMs", performance.now() - apiStarted);
@@ -3091,13 +3141,19 @@ export default function App() {
           setErrRequestId(String(e?.requestId || "").trim());
         }
       } finally {
-        if (!dead && !controller.signal.aborted) setLoading(false);
+        if (!dead && !controller.signal.aborted) {
+          setLoading(false);
+          setHasLoadedOnce(true);
+        }
       }
     })();
     return () => {
       dead = true;
       controller.abort();
     };
+    // interruptFilterTransition / onNodeRosterRebuilt only touch refs; re-running
+    // the load on every render to track them would refetch the roster.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProposalId, adminGalaxiesEnabled, proposalAccessReady, proposalCatalog, dataReloadToken, showOverview]);
 
   useEffect(() => {
@@ -3116,6 +3172,11 @@ export default function App() {
       setShowOverview(false);
       const fromPath = readProposalIdFromLocation(proposalCatalog);
       const next = normalizeIncomingProposalId(fromPath, adminGalaxiesEnabled, proposalCatalog);
+      // Back/forward must win over an in-flight travel animation, which would
+      // otherwise land on its own target after the history change.
+      if (galaxyTravelLockRef.current && travelCleanupRef.current) travelCleanupRef.current();
+      // Mirror travelToGalaxy: never carry an avatar selection across galaxies.
+      if (next !== activeProposalIdRef.current) setSelectedHandle(null);
       setActiveProposalId(next);
     }
     window.addEventListener("popstate", onPopState);
@@ -3138,6 +3199,8 @@ export default function App() {
     if (!showOverview && target === activeProposalId) return;
     if (galaxyTravelLockRef.current) return;
     galaxyTravelLockRef.current = true;
+    // Start the fetch now rather than at the mid-travel swap (~45% in).
+    prefetchProposalAccounts(target);
     const from = showOverview ? null : activeProposalId;
     const duration = prefersGalaxyReducedMotion ? 280 : 700;
     const t0 = performance.now();
@@ -7053,7 +7116,12 @@ export default function App() {
   // new header (effects that reset them run only after paint).
   const awaitingQuestionData = !showOverview && !err && accountsProposalId !== activeProposalId;
 
-  if (loading || awaitingQuestionData) {
+  // The full-page loading screen is for the very first load only. Later question
+  // switches keep the shell (header, nav, canvas) mounted: the canvas paints
+  // nothing that isn't the active question's own scene (sceneOwnedByActiveQuestion),
+  // the selected card is withheld while awaitingQuestionData, and an in-canvas
+  // loading state shows until the destination's roster arrives.
+  if ((loading || awaitingQuestionData) && !hasLoadedOnce) {
     return (
       <div style={styles.page}>
         <div style={styles.header}>
@@ -7219,11 +7287,12 @@ export default function App() {
                 catalog={proposalCatalog}
                 disabled={Boolean(galaxyTravel)}
                 onNavigate={travelToGalaxy}
+                onPrefetch={prefetchProposalAccounts}
                 onOverview={goToOverview}
               />
             </Suspense>
           ) : null}
-          {!showOverview && selectedHandle ? (
+          {!showOverview && selectedHandle && !awaitingQuestionData ? (
             <div
               className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
               role="status"
@@ -7636,6 +7705,7 @@ export default function App() {
                     catalog={proposalCatalog}
                     disabled
                     onNavigate={travelToGalaxy}
+                    onPrefetch={prefetchProposalAccounts}
                     reducedMotion={prefersGalaxyReducedMotion}
                     parallaxRef={parallaxLayerRef}
                     travel={galaxyTravel}
@@ -7701,6 +7771,12 @@ export default function App() {
                   </div>
                 </div>
               ) : null}
+              {loading && accounts.length === 0 && !galaxyTravel ? (
+                <div className="galaxyLoadingState" role="status" data-testid="galaxy-loading">
+                  <span className="galaxyLoadingState__spinner" aria-hidden="true" />
+                  Loading {activeProposal?.shortName || "galaxy"}…
+                </div>
+              ) : null}
               {adminGalaxiesEnabled ? (
                 <Suspense fallback={null}>
                   <ConsensusUniverseChrome
@@ -7709,6 +7785,7 @@ export default function App() {
                     catalog={proposalCatalog}
                     disabled={Boolean(galaxyTravel)}
                     onNavigate={travelToGalaxy}
+                    onPrefetch={prefetchProposalAccounts}
                     onOverview={goToOverview}
                     reducedMotion={prefersGalaxyReducedMotion}
                     parallaxRef={parallaxLayerRef}

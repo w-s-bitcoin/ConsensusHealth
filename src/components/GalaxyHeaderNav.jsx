@@ -28,6 +28,7 @@ export function GalaxyHeaderNav({
   catalog,
   disabled = false,
   onNavigate,
+  onPrefetch,
   onOverview,
 }) {
   const list = useMemo(() => listEnabledProposals(catalog), [catalog]);
@@ -299,7 +300,13 @@ export function GalaxyHeaderNav({
                     }`}
                     aria-selected={selected}
                     tabIndex={optionIndex === activeIndex ? 0 : -1}
-                    onMouseEnter={() => setActiveIndex(optionIndex)}
+                    onMouseEnter={() => {
+                      setActiveIndex(optionIndex);
+                      if (!selected) onPrefetch?.(p.id);
+                    }}
+                    onFocus={() => {
+                      if (!selected) onPrefetch?.(p.id);
+                    }}
                     onKeyDown={(e) => onOptionKeyDown(e, optionIndex)}
                     onClick={() => selectProposal(p.id)}
                     style={{

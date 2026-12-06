@@ -373,7 +373,12 @@ test.describe("galaxy switch ownership (desktop)", () => {
     await switchQuestion(page, "/bip/448");
     await expect(page.getByRole("alert")).toContainText("having trouble loading", { timeout: 20_000 });
     const whileFailed = await frames(page);
-    expect(whileFailed.filter((f) => f.h === "BIP448").length, "nothing drawn under BIP448 while it failed").toBe(0);
+    // The app shell stays mounted across a switch, so the canvas may clear (blank
+    // frames) under the new header; no avatar may ever be drawn there.
+    expect(
+      whileFailed.filter((f) => f.h === "BIP448" && f.img > 0).length,
+      "no avatar drawn under BIP448 while it failed"
+    ).toBe(0);
     expect(whileFailed.filter((f) => f.h !== "BIP110" && f.img > 0).length, "no avatars under any other header").toBe(0);
     fail = false;
     await page.getByRole("button", { name: "Retry" }).click();

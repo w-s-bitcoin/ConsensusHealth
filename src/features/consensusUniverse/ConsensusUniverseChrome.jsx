@@ -10,6 +10,7 @@ export default function ConsensusUniverseChrome({
   catalog,
   disabled,
   onNavigate,
+  onPrefetch,
   onOverview,
   reducedMotion,
   parallaxRef,
@@ -25,6 +26,7 @@ export default function ConsensusUniverseChrome({
         catalog={catalog}
         disabled={disabled}
         onNavigate={onNavigate}
+        onPrefetch={onPrefetch}
         onOverview={onOverview}
       />
     );
@@ -40,6 +42,7 @@ export default function ConsensusUniverseChrome({
           reducedMotion={reducedMotion}
           disabled={disabled}
           onNavigate={onNavigate}
+          onPrefetch={onPrefetch}
         />
       ) : null}
       <GalaxyTravelOverlay
