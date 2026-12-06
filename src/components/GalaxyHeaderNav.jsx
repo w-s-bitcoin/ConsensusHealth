@@ -19,21 +19,6 @@ function proposalStatusLabel(proposal) {
 
 const OVERVIEW_OPTION_INDEX = 0;
 
-/** Small glowing galaxy in the proposal's own theme colours (same look as the floating galaxies). */
-function NeighborGalaxyArt({ proposal }) {
-  const theme = proposal?.visualTheme;
-  return (
-    <span
-      className="galaxyHeaderNav__neighborArt"
-      aria-hidden="true"
-      style={{
-        "--art-accent": theme?.accent || "#cbd5e1",
-        "--art-soft": theme?.accentSoft || "rgba(203,213,225,0.35)",
-      }}
-    />
-  );
-}
-
 /**
  * Centered proposal/topic dropdown — sole galaxy navigation control.
  * Includes an "All proposals" entry to return to Consensus Overview.
@@ -44,8 +29,6 @@ export function GalaxyHeaderNav({
   disabled = false,
   onNavigate,
   onOverview,
-  /** Admin-only mobile preview: neighbours, proposal disclosure, Escape/outside close. */
-  mobilePreview = false,
 }) {
   const list = useMemo(() => listEnabledProposals(catalog), [catalog]);
   const current = getProposalById(proposalId, list) || list[0];
@@ -55,14 +38,6 @@ export function GalaxyHeaderNav({
   const isTopic = presentation.kind === "topic";
   const isFinalSnapshot = isFinalProposal(current);
   const optionCount = list.length + 1;
-  // Mobile preview, narrow screens: one previous and one next galaxy beside the
-  // title (catalog order); CSS shows them only below 720 px.
-  const currentIndex = current ? list.findIndex((p) => p.id === current.id) : -1;
-  const prevGalaxy =
-    mobilePreview && list.length > 1 && currentIndex >= 0 ? list[(currentIndex - 1 + list.length) % list.length] : null;
-  const nextGalaxyRaw =
-    mobilePreview && list.length > 1 && currentIndex >= 0 ? list[(currentIndex + 1) % list.length] : null;
-  const nextGalaxy = nextGalaxyRaw && nextGalaxyRaw.id !== prevGalaxy?.id ? nextGalaxyRaw : null;
 
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -71,31 +46,6 @@ export function GalaxyHeaderNav({
   const listRef = useRef(null);
   const restoreFocusAfterTravelRef = useRef(false);
   const listboxId = useId();
-
-  // Info disclosures (topic "About this question", proposal full description):
-  // Escape closes the open one and returns focus to its toggle; a tap or click
-  // outside it closes it. (Native <details> does neither.)
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!mobilePreview || !root) return undefined;
-    const openDetails = () => Array.from(root.querySelectorAll("details.galaxyHeaderNav__topicInfo[open]"));
-    const onKey = (e) => {
-      if (e.key !== "Escape") return;
-      const list = openDetails();
-      if (!list.length) return;
-      for (const d of list) d.open = false;
-      list[0].querySelector("summary")?.focus?.();
-    };
-    const onDown = (e) => {
-      for (const d of openDetails()) if (!d.contains(e.target)) d.open = false;
-    };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onDown);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onDown);
-    };
-  }, [mobilePreview]);
 
   function focusTrigger() {
     triggerRef.current?.focus?.();
@@ -213,18 +163,6 @@ export function GalaxyHeaderNav({
 
   return (
     <div className="galaxyHeaderNav" ref={rootRef}>
-      {prevGalaxy ? (
-        <button
-          type="button"
-          className="galaxyHeaderNav__neighbor galaxyHeaderNav__neighbor--prev"
-          disabled={disabled}
-          aria-label={`Previous galaxy: ${prevGalaxy.title}`}
-          onClick={() => selectProposal(prevGalaxy.id)}
-        >
-          <NeighborGalaxyArt proposal={prevGalaxy} />
-          <span className="galaxyHeaderNav__neighborName">{prevGalaxy.shortName || prevGalaxy.title}</span>
-        </button>
-      ) : null}
       <div className="galaxyHeaderNav__selector">
         <div className="galaxyHeaderNav__closed">
           <button
@@ -296,30 +234,7 @@ export function GalaxyHeaderNav({
                   />
                 </div>
               </details>
-            ) : null}
-            {mobilePreview && !isTopic && current.description ? (
-              // Narrow screens show the description on one line; this disclosure
-              // gives the full wording by tap and keyboard (hidden on wide screens).
-              <details className="galaxyHeaderNav__topicInfo galaxyHeaderNav__descInfo">
-                <summary
-                  className="galaxyHeaderNav__github galaxyHeaderNav__topicInfoToggle"
-                  aria-label={`About this proposal: ${current.title}`}
-                  title="About this proposal"
-                  onClick={() => closeMenu()}
-                >
-                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                    <path
-                      fill="currentColor"
-                      d="M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Zm0 1.3a5.2 5.2 0 1 0 0 10.4A5.2 5.2 0 0 0 8 2.8Zm.75 4.45v4.25h-1.5V7.25h1.5ZM8 4.5a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8Z"
-                    />
-                  </svg>
-                </summary>
-                <div className="galaxyHeaderNav__topicInfoPanel">
-                  <p className="galaxyHeaderNav__descFull">{current.description}</p>
-                </div>
-              </details>
-            ) : null}
-            {!isTopic && proposalUrl ? (
+            ) : proposalUrl ? (
               <a
                 className="galaxyHeaderNav__github"
                 href={proposalUrl}
@@ -413,18 +328,6 @@ export function GalaxyHeaderNav({
           </ul>
         ) : null}
       </div>
-      {nextGalaxy ? (
-        <button
-          type="button"
-          className="galaxyHeaderNav__neighbor galaxyHeaderNav__neighbor--next"
-          disabled={disabled}
-          aria-label={`Next galaxy: ${nextGalaxy.title}`}
-          onClick={() => selectProposal(nextGalaxy.id)}
-        >
-          <NeighborGalaxyArt proposal={nextGalaxy} />
-          <span className="galaxyHeaderNav__neighborName">{nextGalaxy.shortName || nextGalaxy.title}</span>
-        </button>
-      ) : null}
     </div>
   );
 }

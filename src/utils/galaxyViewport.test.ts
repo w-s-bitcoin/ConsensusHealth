@@ -34,33 +34,11 @@ test("cloud fills available height with fixed card clearance and a small footer 
     assert.ok(Math.abs(center.y - (area.top + area.height / 2)) < 0.001);
   }
   assert.deepEqual(cloudFitViewport(870, 1906), { top: 64, height: 766 });
-  // Public phones: unchanged taller card clearance.
   assert.deepEqual(cloudFitViewport(870, 390), { top: 176, height: 654 });
   const desktop = cloudFitViewport(870, 1906);
   const previous = cloudFitViewport(870, 390);
   assert.equal(previous.top + previous.height / 2 - (desktop.top + desktop.height / 2), 56);
   assert.ok((desktop.height - 56) / (previous.height - 56) > 1.18);
-  // A safe-area inset changes nothing outside the mobile preview.
-  assert.deepEqual(cloudFitViewport(870, 390, 34), { top: 176, height: 654 });
-});
-
-test("mobile preview (admin only): ~88 px card reserve and a bottom reserve above the bar and inset", () => {
-  assert.deepEqual(cloudFitViewport(870, 390, 0, true), { top: 88, height: 718 });
-  const narrow = cloudFitViewport(870, 390, 0, true);
-  assert.ok(narrow.height > 654, "more cloud space than the public 176 px phone reserve");
-  assert.ok(870 - (narrow.top + narrow.height) >= 18 + 36, "fit region ends above the bottom controls");
-  for (const h of [568, 667, 740, 844, 932]) {
-    const a = cloudFitViewport(h, 390, 0, true);
-    assert.ok(a.top <= 88 && a.height >= h * 0.7, `phone height ${h}`);
-  }
-  // Notched phone: the bottom bar sits above the safe-area inset, and so does the fit.
-  for (const inset of [0, 21, 34]) {
-    const a = cloudFitViewport(844, 390, inset, true);
-    const barTop = 844 - (18 + 36 + inset);
-    assert.ok(a.top + a.height <= barTop, `inset ${inset}: fit ends above the bottom bar`);
-  }
-  // Wide screens ignore the preview flag and the inset.
-  assert.deepEqual(cloudFitViewport(870, 1906, 34, true), { top: 64, height: 766 });
 });
 
 test("observeContainerSize measures when target mounts and cleans up", () => {
