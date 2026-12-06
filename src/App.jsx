@@ -78,6 +78,7 @@ import {
 } from "./config/proposals";
 import { computeSelectionDisplacement as computeLocalSelectionDisplacement } from "./utils/selectionDisplacement";
 import { SelectionTransitions } from "./utils/selectionTransitions";
+import { CLOUD_LABEL_FONT, placeCloudLabels } from "./utils/cloudLabels";
 import {
   stanceColor as presentationStanceColor,
   stanceLabel,
@@ -6437,6 +6438,28 @@ export default function App() {
           ctx.strokeStyle = "#facc15";
           ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
         }
+      }
+      ctx.restore();
+    }
+
+    // Coin freeze captions are paint-only, in CSS pixels. They never participate
+    // in the simulation, fitting or selection displacement.
+    if (activeProposalRef.current?.id === "quantum-freeze" && !introActive && !playbackActive) {
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = CLOUD_LABEL_FONT;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.globalAlpha = 0.85;
+      const captions = placeCloudLabels(
+        frameAvatars.filter((a) => a.node).map((a) => ({
+          x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
+        })),
+        cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
+      );
+      for (const caption of captions) {
+        ctx.fillStyle = presentationStanceColor(activeProposalRef.current, caption.stance, "header");
+        ctx.fillText(caption.text, caption.x, caption.y);
       }
       ctx.restore();
     }
