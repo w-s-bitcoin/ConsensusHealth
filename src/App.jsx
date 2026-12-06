@@ -3597,15 +3597,16 @@ export default function App() {
     }
   }
 
-  // Selected avatar grows to `targetSide`; neighbours are pushed locally so no
-  // rendered square overlaps (selected vs neighbour AND neighbour vs neighbour).
-  // Deterministic and pure: offsets are relative to base positions (no drift).
+  // Selected avatar grows to `targetSide`; nearby avatars ease outward to leave a
+  // round orbit of empty space around it (as the original selection did), with no
+  // rendered overlaps and neighbour order kept. Deterministic and pure: offsets
+  // are relative to base positions (no drift).
   function computeSelectionDisplacement(node, targetSide = SELECTED_TARGET_SIDE) {
     return computeLocalSelectionDisplacement(nodesRef.current || [], node, {
       selectedSide: Math.max(1, targetSide),
       selectedGap: SELECTED_GAP_PX,
       neighborGap: SELECTION_NEIGHBOR_GAP_PX,
-      // Mirror the force-sim collision radius so the orbit matches the original style.
+      // Round breathing space: the force-sim collision radius, as the original orbit.
       orbitMultiplier: collisionRadiusMultiplier(1),
     });
   }

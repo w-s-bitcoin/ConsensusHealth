@@ -4,6 +4,7 @@ import {
   computeSelectionDisplacement,
   findRenderedOverlaps,
   orderRelation,
+  selectionOrbitRadius,
   squareSeparationDeficit,
   squaresOverlap,
   type DisplaceableNode,
@@ -202,11 +203,11 @@ test("crowded lattice (zero slack): no overlaps, no order flips, bounded time", 
   assert.ok(ms < 400, `lattice compute ${ms.toFixed(1)}ms`);
 });
 
-test("deprecated tuning options (iterations / caps / orbit multiplier) do not change the result", () => {
+test("deprecated tuning options (iterations / caps) do not change the result", () => {
   const nodes = scene(77, 60, 300);
   const sel = nodes[0]!;
-  const ref = computeSelectionDisplacement(nodes, sel, { selectedSide: 70, selectedGap: 8, neighborGap: 2 });
-  for (const extra of [{ maxIterations: 0 }, { maxIterations: 1 }, { maxDisplaced: 3 }, { orbitMultiplier: 1.12 }]) {
+  const ref = computeSelectionDisplacement(nodes, sel, OPTS);
+  for (const extra of [{ maxIterations: 0 }, { maxIterations: 1 }, { maxDisplaced: 3 }]) {
     const out = computeSelectionDisplacement(nodes, sel, { ...OPTS, ...extra });
     assert.deepEqual(out.map((d) => [d.node.handle, d.dx, d.dy]), ref.map((d) => [d.node.handle, d.dx, d.dy]));
     assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
@@ -292,4 +293,86 @@ test("pairs already tighter than neighborGap at base are left exactly where they
   const far2: N = { handle: "far2", x: 531, y: 500, side: 30 }; // 1 unit apart (< neighborGap 2)
   const out = computeSelectionDisplacement([sel, far1, far2], sel, OPTS);
   assert.deepEqual(out, []);
+});
+
+
+// ---------------------------------------------------------------------------
+// Round breathing space ("orbit") around the selected avatar.
+
+const finalPos = (n: N, out: ReturnType<typeof computeSelectionDisplacement<N>>) => {
+  const d = out.find((o) => o.node === n);
+  return [n.x + (d?.dx ?? 0), n.y + (d?.dy ?? 0)] as const;
+};
+
+test("orbit radius matches the original selection orbit geometry", () => {
+  // (sqrt2 * selHalf + 0.6) * mul + sqrt2 * nodeHalf + 0.6 + gap
+  assert.equal(
+    selectionOrbitRadius(35, 10, 8, 1.12),
+    (Math.SQRT2 * 35 + 0.6) * 1.12 + Math.SQRT2 * 10 + 0.6 + 8
+  );
+  assert.ok(selectionOrbitRadius(35, 10, 8, 1.12) > 35 + 10 + 8, "rounder and roomier than square clearance");
+});
+
+test("every neighbour clears the round orbit, for any selected avatar, with no overlaps", () => {
+  for (const seed of [3, 11, 29, 47]) {
+    const nodes = scene(seed, 70, 360);
+    for (const sel of nodes.slice(0, 12)) {
+      const out = computeSelectionDisplacement(nodes, sel, OPTS);
+      const selHalf = Math.max(sel.side, OPTS.selectedSide) / 2;
+      for (const n of nodes) {
+        if (n === sel) continue;
+        const [x, y] = finalPos(n, out);
+        const r = selectionOrbitRadius(selHalf, n.side / 2, OPTS.selectedGap, OPTS.orbitMultiplier);
+        assert.ok(Math.hypot(x - sel.x, y - sel.y) >= r - 1e-6, `seed ${seed} ${sel.handle}->${n.handle} inside orbit`);
+      }
+      assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
+      // The selected avatar never moves.
+      assert.equal(out.some((d) => d.node === sel), false);
+    }
+  }
+});
+
+test("round orbit: equal room in every direction; side-on neighbours gain the most vs square clearance", () => {
+  const sel: N = { handle: "s", x: 0, y: 0, side: 20 };
+  const orbit = selectionOrbitRadius(35, 10, 8, 1.12);
+  const dirs: Array<[string, number, number]> = [
+    ["above", 0, -36],
+    ["side", 36, 0],
+    ["diagonal", 36, 36],
+  ];
+  for (const [name, x, y] of dirs) {
+    const n: N = { handle: name, x, y, side: 20 };
+    const square = computeSelectionDisplacement([sel, n], sel, { selectedSide: 70, selectedGap: 8, neighborGap: 2 });
+    const round = computeSelectionDisplacement([sel, n], sel, OPTS);
+    const dSquare = Math.hypot(...finalPos(n, square));
+    const dRound = Math.hypot(...finalPos(n, round));
+    assert.ok(Math.abs(dRound - orbit) < 1e-6, `${name}: lands exactly on the orbit (${dRound.toFixed(2)})`);
+    if (name !== "diagonal") assert.ok(dRound > dSquare + 20, `${name}: round ${dRound.toFixed(1)} vs square ${dSquare.toFixed(1)}`);
+    else assert.ok(dRound >= dSquare, `${name}: never less room than square clearance`);
+  }
+});
+
+test("orbit: dense clusters keep neighbour order, stay local and restore exactly", () => {
+  for (const seed of [5, 17, 41]) {
+    const nodes = denseCluster(seed);
+    const base = snapshot(nodes);
+    for (const sel of nodes) {
+      const out = computeSelectionDisplacement(nodes, sel, OPTS);
+      assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
+      const pos = new Map(nodes.map((n) => [n, finalPos(n, out)]));
+      for (const a of nodes) {
+        for (const b of nodes) {
+          if (a === b || a === sel || b === sel) continue;
+          const rel = orderRelation(a, b);
+          if (!rel || rel.sign === 0) continue;
+          const [ax, ay] = pos.get(a)!;
+          const [bx, by] = pos.get(b)!;
+          const cur = rel.axis === "y" ? by - ay : bx - ax;
+          assert.ok(Math.sign(cur) === rel.sign || Math.abs(cur) < 1e-6, `seed ${seed}: ${a.handle}/${b.handle} order flipped`);
+        }
+      }
+      // Pure: base positions are never mutated, so deselect restores exactly.
+      assert.deepEqual(snapshot(nodes), base);
+    }
+  }
 });

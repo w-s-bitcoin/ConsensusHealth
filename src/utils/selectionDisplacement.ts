@@ -5,6 +5,10 @@
  * Nodes are placed nearest-first (by base distance from the selected avatar).
  * Each node may move ONLY outward along its own ray from the selected avatar,
  * by the minimum distance that
+ *   0. (with `orbitMultiplier`) leaves a round "orbit" of empty space: the node's
+ *      centre ends at least `selectionOrbitRadius` from the selected centre — the
+ *      selected and neighbour circumscribed circles (+ orbit multiplier, gap), as
+ *      the original selection orbit carved out,
  *   1. clears the grown selected square (+ selectedGap),
  *   2. clears every already-placed node (+ neighborGap), and
  *   3. keeps the base above/below (or left/right) order with every already-
@@ -41,7 +45,11 @@ export type SelectionDisplacementOptions = {
   selectedGap?: number;
   /** Clearance between any two other squares touched by the displacement. */
   neighborGap?: number;
-  /** @deprecated Kept for API compatibility; the sweep uses actual square sizes. */
+  /**
+   * Enables the round breathing space around the selected avatar (> 0): scales the
+   * selected avatar's circumscribed radius, mirroring the force-sim collision
+   * radius. Omitted/0 = square clearance only.
+   */
   orbitMultiplier?: number;
   /** @deprecated Kept for API compatibility; the sweep is a single exact pass. */
   maxIterations?: number;
@@ -50,6 +58,17 @@ export type SelectionDisplacementOptions = {
 };
 
 const EPS = 1e-6;
+const ORBIT_RADIUS_PAD = 0.6;
+
+/**
+ * Centre distance a neighbour of half-side `nodeHalf` keeps from a selected
+ * avatar of half-side `selectedHalf`: both circumscribed circles (the selected one
+ * scaled by `orbitMultiplier`) plus `gap`. Same geometry as the original orbit.
+ */
+export function selectionOrbitRadius(selectedHalf: number, nodeHalf: number, gap: number, orbitMultiplier: number): number {
+  const sel = (Math.SQRT2 * Math.max(0, selectedHalf) + ORBIT_RADIUS_PAD) * Math.max(0, orbitMultiplier);
+  return sel + Math.SQRT2 * Math.max(0, nodeHalf) + ORBIT_RADIUS_PAD + Math.max(0, gap);
+}
 
 function hashUnit(key: string): number {
   let h = 2166136261;
@@ -183,6 +202,7 @@ export function computeSelectionDisplacement<N extends DisplaceableNode>(
   const sx = selected.x;
   const sy = selected.y;
   const selHalf = selectedSide / 2;
+  const orbitMul = Number(options.orbitMultiplier) > 0 ? Number(options.orbitMultiplier) : 0;
 
   // Nearest first; ties by handle, then input index (deterministic).
   const others = nodes
@@ -207,6 +227,11 @@ export function computeSelectionDisplacement<N extends DisplaceableNode>(
     const h = (m.side || 0) / 2;
     const [ux, uy] = d < EPS ? tieDirection(m, selected, idx) : [(m.x - sx) / d, (m.y - sy) / d];
     let t = 0;
+    // 0. Round orbit: moving outward along the ray, the centre distance is d + t.
+    if (orbitMul > 0) {
+      const orbit = selectionOrbitRadius(selHalf, h, selectedGap, orbitMul);
+      if (d < orbit - EPS) t = orbit - d;
+    }
     for (let guard = 0; guard < 1024; guard++) {
       let next = t;
       // 1. Clear the grown selected square.
