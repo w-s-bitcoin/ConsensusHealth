@@ -35,6 +35,10 @@ test("cloud fills available height with fixed card clearance and a small footer 
   }
   assert.deepEqual(cloudFitViewport(870, 1906), { top: 64, height: 766 });
   assert.deepEqual(cloudFitViewport(870, 390), { top: 176, height: 654 });
+  // Phone in landscape: small top clearance so the graph uses the short canvas.
+  const landscape = cloudFitViewport(290, 812);
+  assert.ok(landscape.top <= 28);
+  assert.ok(landscape.height >= 290 * 0.84);
   const desktop = cloudFitViewport(870, 1906);
   const previous = cloudFitViewport(870, 390);
   assert.equal(previous.top + previous.height / 2 - (desktop.top + desktop.height / 2), 56);

@@ -27,9 +27,30 @@ const waitingKeys = new Set<string>();
 /**
  * Normalize avatar URL for deduping in-memory cache and stable browser cache keys.
  */
+// canonicalAvatarSrc runs for every avatar on every canvas frame; parsing a URL
+// each time showed up as a top cost in frame profiles. Memoize per page URL
+// (relative inputs resolve against it).
+const canonicalCache = new Map<string, string>();
+let canonicalCacheBase = "";
+const CANONICAL_CACHE_MAX = 6000;
+
 export function canonicalAvatarSrc(src: string): string {
   const s = String(src ?? "").trim();
   if (!s) return s;
+  const base = typeof window !== "undefined" ? window.location?.href || "" : "";
+  if (base !== canonicalCacheBase) {
+    canonicalCache.clear();
+    canonicalCacheBase = base;
+  }
+  const hit = canonicalCache.get(s);
+  if (hit !== undefined) return hit;
+  const out = canonicalAvatarSrcUncached(s);
+  if (canonicalCache.size >= CANONICAL_CACHE_MAX) canonicalCache.clear();
+  canonicalCache.set(s, out);
+  return out;
+}
+
+function canonicalAvatarSrcUncached(s: string): string {
   if (typeof window === "undefined" || !window.location?.href) {
     try {
       const u = new URL(s, "http://local.invalid/");

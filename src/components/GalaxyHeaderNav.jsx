@@ -28,6 +28,7 @@ export function GalaxyHeaderNav({
   catalog,
   disabled = false,
   onNavigate,
+  onPrefetch,
   onOverview,
 }) {
   const list = useMemo(() => listEnabledProposals(catalog), [catalog]);
@@ -40,6 +41,59 @@ export function GalaxyHeaderNav({
   const optionCount = list.length + 1;
 
   const [open, setOpen] = useState(false);
+  const bandRef = useRef(null);
+  const currentId = current?.id;
+
+  // Phone banner: the other galaxies flank the current one, ordered cyclically so
+  // the current galaxy always sits in the middle (half before, half after).
+  const { before, after } = useMemo(() => {
+    const idx = list.findIndex((p) => p.id === currentId);
+    if (idx < 0 || list.length < 2) return { before: [], after: [] };
+    const others = [];
+    for (let i = 1; i < list.length; i++) others.push(list[(idx + i) % list.length]);
+    const afterCount = Math.ceil(others.length / 2);
+    return {
+      after: others.slice(0, afterCount),
+      // others[afterCount..] are the previous galaxies, already in left-to-right order.
+      before: others.slice(afterCount),
+    };
+  }, [list, currentId]);
+
+  // Keep the current galaxy centred in the banner when it overflows (phones).
+  useEffect(() => {
+    const band = bandRef.current;
+    const cur = band?.querySelector(".galaxyHeaderNav__closed");
+    if (!band || !cur || band.scrollWidth <= band.clientWidth) return;
+    band.scrollLeft = cur.offsetLeft + cur.offsetWidth / 2 - band.clientWidth / 2;
+  }, [currentId, before.length, after.length]);
+
+  function renderPeer(p) {
+    const label = `Travel to ${p.title}: ${p.description}`;
+    return (
+      <button
+        key={p.id}
+        type="button"
+        className="galaxyHeaderNav__peer"
+        disabled={disabled}
+        aria-label={label}
+        title={label}
+        style={{
+          "--peer-accent": p.visualTheme?.accent,
+          "--peer-glow": p.visualTheme?.accentSoft,
+        }}
+        onClick={() => {
+          if (disabled) return;
+          closeMenu();
+          onNavigate?.(p.id);
+        }}
+        onPointerEnter={() => onPrefetch?.(p.id)}
+        onFocus={() => onPrefetch?.(p.id)}
+      >
+        <span className="galaxyHeaderNav__peerGalaxy" aria-hidden="true" />
+        <span className="galaxyHeaderNav__peerName">{p.shortName || p.title}</span>
+      </button>
+    );
+  }
   const [activeIndex, setActiveIndex] = useState(0);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -164,6 +218,8 @@ export function GalaxyHeaderNav({
   return (
     <div className="galaxyHeaderNav" ref={rootRef}>
       <div className="galaxyHeaderNav__selector">
+      <div className="galaxyHeaderNav__band" ref={bandRef}>
+        {before.map((p) => renderPeer(p))}
         <div className="galaxyHeaderNav__closed">
           <button
             ref={triggerRef}
@@ -209,7 +265,9 @@ export function GalaxyHeaderNav({
             </div>
           </button>
           <div className="galaxyHeaderNav__descRow">
-            <span className="galaxyHeaderNav__description">{current.description}</span>
+            <span className="galaxyHeaderNav__description" title={current.description}>
+              {current.description}
+            </span>
             {isTopic ? (
               <details className="galaxyHeaderNav__topicInfo">
                 <summary
@@ -253,6 +311,8 @@ export function GalaxyHeaderNav({
             ) : null}
           </div>
         </div>
+        {after.map((p) => renderPeer(p))}
+      </div>
 
         {open ? (
           <ul
@@ -299,7 +359,13 @@ export function GalaxyHeaderNav({
                     }`}
                     aria-selected={selected}
                     tabIndex={optionIndex === activeIndex ? 0 : -1}
-                    onMouseEnter={() => setActiveIndex(optionIndex)}
+                    onMouseEnter={() => {
+                      setActiveIndex(optionIndex);
+                      if (!selected) onPrefetch?.(p.id);
+                    }}
+                    onFocus={() => {
+                      if (!selected) onPrefetch?.(p.id);
+                    }}
                     onKeyDown={(e) => onOptionKeyDown(e, optionIndex)}
                     onClick={() => selectProposal(p.id)}
                     style={{

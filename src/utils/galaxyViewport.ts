@@ -9,6 +9,13 @@ export type Size = { w: number; h: number };
 /** Larger, higher desktop cloud; retain the taller card clearance on narrow screens. */
 export function cloudFitViewport(height: number, width = Infinity): { top: number; height: number } {
   const h = Math.max(1, Number(height) || 1);
+  // Short landscape canvases (phones on their side): the fixed card clearance
+  // would eat a third of the height and leave a postage-stamp graph.
+  if (Number.isFinite(width) && width > h * 1.3 && h < 480) {
+    const top = Math.min(h * 0.1, 28);
+    const bottom = Math.min(h * 0.06, 20);
+    return { top, height: Math.max(1, h - top - bottom) };
+  }
   const top = Math.min(h * 0.36, width < 720 ? 176 : 64);
   const bottom = Math.min(h * 0.08, 40);
   return { top, height: Math.max(1, h - top - bottom) };

@@ -182,7 +182,11 @@ export function drawClusterHalos(
   nowMs: number,
   spriteCache: Map<string, HTMLCanvasElement>,
   smoothState: ClusterHaloSmoothState,
-  opts?: { freeze?: boolean }
+  // spriteRadius: pick the cached sprite by this radius per stance instead of
+  // the drawn radius (the draw still scales to the drawn radius). Lets an
+  // animation whose halo sizes change every frame reuse one sprite per stance
+  // instead of rendering a new blurred sprite per size bucket.
+  opts?: { freeze?: boolean; spriteRadius?: Partial<Record<string, number>> }
 ): ClusterHaloSmoothState {
   const nextSmooth: ClusterHaloSmoothState = { ...smoothState };
 
@@ -203,7 +207,7 @@ export function drawClusterHalos(
       continue;
     }
 
-    const bucketRadius = bucketClusterHaloRadius(smoothed.radius);
+    const bucketRadius = bucketClusterHaloRadius(opts?.spriteRadius?.[stance] ?? smoothed.radius);
     const cacheKey = `${stance}|${bucketRadius}`;
     let sprite = spriteCache.get(cacheKey);
     if (!sprite) {

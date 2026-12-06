@@ -31,6 +31,7 @@ export function DistantGalaxies({
   reducedMotion = false,
   disabled = false,
   onNavigate,
+  onPrefetch,
 }) {
   const others = useMemo(
     () => selectDistantProposals(activeProposalId, catalog, DISTANT_GALAXIES_VISIBLE_LIMIT),
@@ -57,6 +58,8 @@ export function DistantGalaxies({
               if (disabled) return;
               onNavigate?.(p.id);
             }}
+            onPointerEnter={() => onPrefetch?.(p.id)}
+            onFocus={() => onPrefetch?.(p.id)}
             style={{
               "--galaxy-x": `${pos.x}%`,
               top: `${pos.y}%`,

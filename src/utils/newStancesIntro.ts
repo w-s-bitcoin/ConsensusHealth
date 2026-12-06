@@ -413,13 +413,39 @@ export function introAvatarAriaLabel(handle: unknown, stance: StanceKey): string
 }
 
 /** Responsive staged avatar size: clamp(42px, 3.2vw, 60px) capped by row fit. */
-export function computeStagingSidePx(count: number, view: StagingView): number {
+/** Smallest staged avatar we accept before wrapping onto another row. */
+export const STAGING_WRAP_MIN_SIDE_PX = 40;
+/** Vertical gap between staging rows. */
+export const STAGING_ROW_GAP_PX = 12;
+
+/**
+ * Staging grid for the "New since your last visit" avatars: one row when they
+ * all fit at a comfortable size, otherwise balanced rows (9 -> 5 + 4) instead
+ * of shrinking everyone to fit a single line on a narrow screen.
+ */
+export function computeStagingGrid(
+  count: number,
+  view: StagingView
+): { side: number; perRow: number; rows: number } {
   const responsive = Math.round(Math.max(STAGING_MIN_SIDE_PX, Math.min(STAGING_MAX_SIDE_PX, view.cw * 0.032)));
-  if (count <= 0) return responsive;
+  if (count <= 0) return { side: responsive, perRow: 0, rows: 0 };
   const availW = Math.max(120, Math.min(INTRO_PANEL_MAX_WIDTH_PX, view.cw - 32) - INTRO_PANEL_PAD_X * 2);
   const gap = STAGING_AVATAR_GAP_PX;
-  const byWidth = (availW - gap * Math.max(0, count - 1)) / Math.max(1, count);
-  return Math.max(STAGING_MIN_SIDE_PX, Math.min(responsive, Math.floor(byWidth)));
+  const sideFor = (perRow: number) => Math.floor((availW - gap * Math.max(0, perRow - 1)) / Math.max(1, perRow));
+  const minSide = Math.max(STAGING_MIN_SIDE_PX, STAGING_WRAP_MIN_SIDE_PX);
+  let perRow = count;
+  if (sideFor(count) < Math.min(minSide, responsive)) {
+    const fit = Math.max(1, Math.floor((availW + gap) / (minSide + gap)));
+    const rows = Math.ceil(count / fit);
+    perRow = Math.ceil(count / rows); // balance the rows
+  }
+  const rows = Math.ceil(count / perRow);
+  const side = Math.max(STAGING_MIN_SIDE_PX, Math.min(responsive, sideFor(perRow)));
+  return { side, perRow, rows };
+}
+
+export function computeStagingSidePx(count: number, view: StagingView): number {
+  return computeStagingGrid(count, view).side;
 }
 
 /** Compute a tight, centered top row directly under the heading. */
@@ -431,16 +457,19 @@ export function computeStagingLayouts(
   const count = items.length;
   if (count === 0) return out;
 
-  const stagingSidePx = computeStagingSidePx(count, view);
+  const { side: stagingSidePx, perRow } = computeStagingGrid(count, view);
   const gap = STAGING_AVATAR_GAP_PX;
-  const totalW = count * stagingSidePx + Math.max(0, count - 1) * gap;
-  const rowStartX = (view.cw - totalW) / 2;
   const avatarTopY = INTRO_HEADING_TOP_PX + INTRO_HEADING_HEIGHT_PX + INTRO_HEADING_GAP_PX;
-  const avatarCenterY = avatarTopY + stagingSidePx / 2;
 
   items.forEach((item, i) => {
-    const sx = rowStartX + i * (stagingSidePx + gap) + stagingSidePx / 2;
-    out.set(item.xUserId, { sx, sy: avatarCenterY, stagingSidePx });
+    const row = Math.floor(i / perRow);
+    const inRow = Math.min(perRow, count - row * perRow);
+    const rowW = inRow * stagingSidePx + Math.max(0, inRow - 1) * gap;
+    const rowStartX = (view.cw - rowW) / 2; // each row centred
+    const col = i - row * perRow;
+    const sx = rowStartX + col * (stagingSidePx + gap) + stagingSidePx / 2;
+    const sy = avatarTopY + row * (stagingSidePx + STAGING_ROW_GAP_PX) + stagingSidePx / 2;
+    out.set(item.xUserId, { sx, sy, stagingSidePx });
   });
   return out;
 }
@@ -460,9 +489,12 @@ export function computeStagingPanelBounds(
   view: StagingView
 ): StagingPanelBounds {
   const gap = STAGING_AVATAR_GAP_PX;
-  const totalW = count * stagingSidePx + Math.max(0, count - 1) * gap;
+  const { perRow, rows } = computeStagingGrid(count, view);
+  const cols = Math.max(1, Math.min(count, perRow || count));
+  const totalW = cols * stagingSidePx + Math.max(0, cols - 1) * gap;
   const avatarTopY = INTRO_HEADING_TOP_PX + INTRO_HEADING_HEIGHT_PX + INTRO_HEADING_GAP_PX;
   const contentW = Math.max(totalW, introHeadingMinContentWidthPx());
+  const avatarsH = Math.max(1, rows) * stagingSidePx + Math.max(0, rows - 1) * STAGING_ROW_GAP_PX;
   const w = Math.min(
     view.cw - 16,
     Math.min(INTRO_PANEL_MAX_WIDTH_PX, contentW + INTRO_PANEL_PAD_X * 2)
@@ -472,7 +504,7 @@ export function computeStagingPanelBounds(
   const h =
     avatarTopY -
     y +
-    stagingSidePx +
+    avatarsH +
     INTRO_COUNTDOWN_HEIGHT_PX +
     6 +
     INTRO_PANEL_PAD_BOTTOM;

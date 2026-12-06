@@ -84,6 +84,62 @@ button:focus-visible {
   z-index: 60;
 }
 
+/* Open search: the field overlays the header to the right of the toggle (over
+   Options/Login on narrow screens) instead of pushing layout or taking a row.
+   Its width (--search-field-w) is measured on open: the room up to the
+   header's right edge, capped. The toggle stays visible to close it. */
+.appHeader__searchField {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% + 6px);
+  width: var(--search-field-w, 220px);
+  display: flex;
+  align-items: center;
+  animation: searchFieldIn 140ms ease-out;
+}
+
+.appHeader__searchField .appHeader__searchInput {
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  /* Fully opaque: it sits over Options/Login, whose labels must not show through. */
+  background: #0f172a !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-color: rgba(148, 163, 184, 0.35) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.appHeader__searchField .appHeader__searchDropdown {
+  left: auto !important;
+  right: 0;
+  min-width: 100% !important;
+}
+
+.searchToggleBtn[aria-expanded="true"] {
+  background: rgba(51, 65, 85, 0.92);
+  border-color: rgba(226, 232, 240, 0.35);
+  color: #f8fafc;
+}
+
+@keyframes searchFieldIn {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .appHeader__searchField {
+    animation: none;
+  }
+}
+
 .searchToggleBtn {
   appearance: none;
   -webkit-appearance: none;
@@ -284,9 +340,6 @@ button:focus-visible {
     gap: 16px !important;
   }
 
-  .appHeader__search.is-open .appHeader__searchInput {
-    width: 220px !important;
-  }
 }
 
 @media (max-width: 1299px) {
@@ -325,16 +378,6 @@ button:focus-visible {
     justify-self: end;
   }
 
-  .appHeader__search.is-open {
-    grid-column: 1 / -1;
-    grid-row: 3;
-    width: 100%;
-  }
-
-  .appHeader__search.is-open .appHeader__searchInput {
-    width: 100% !important;
-    max-width: none !important;
-  }
 
   .appHeader__center {
     grid-area: center;
@@ -418,20 +461,38 @@ button:focus-visible {
   }
 }
 
-@media (max-width: 520px) {
+/* Phone portrait (same query App.jsx uses for the stacked layout, so narrow
+   upright desktop windows get the phone UI too): one control row (logo mark,
+   search, Options/Login) above the galaxy
+   title, instead of three stacked rows eating ~20% of the screen. The wordmark
+   is visually hidden here but stays in the accessibility tree. */
+@media (max-width: 600px) and (max-aspect-ratio: 3/4) {
   .appHeader {
+    grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
-      "brand brand search"
-      "controls controls controls"
+      "brand search controls"
       "center center center";
+    column-gap: 6px;
+    row-gap: 6px;
+    padding: 8px 10px !important;
+  }
+
+  .appHeader__brandText {
+    position: absolute !important;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .appHeader__search {
+    justify-self: end;
   }
 
   .appHeader__controls {
     justify-self: end;
-  }
-
-  .appHeader__search.is-open {
-    grid-row: 4;
+    min-width: 0;
   }
 }
 
@@ -2102,7 +2163,12 @@ html[data-browser="firefox"] .stanceGlow {
   line-height: 1.25;
   letter-spacing: 0.025em;
   text-align: center;
-  text-wrap: balance;
+  /* One line beside the GitHub/info icon; full text is in the title tooltip
+     and the dropdown. Wrapping stranded the icon on its own centred line. */
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .galaxyHeaderNav__listbox {
@@ -2338,8 +2404,10 @@ html[data-browser="firefox"] .stanceGlow {
 }
 
 .distantGalaxy__label strong {
-  color: color-mix(in srgb, var(--galaxy-accent) 38%, rgba(226, 232, 240, 0.32));
-  font-size: 10px;
+  /* The button itself is dimmed to read as far away; keep the name legible
+     enough to work as a navigation target. */
+  color: color-mix(in srgb, var(--galaxy-accent) 62%, rgba(226, 232, 240, 0.72));
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.1em;
 }
@@ -2389,6 +2457,53 @@ html[data-browser="firefox"] .stanceGlow {
   font-weight: 800;
   color: #f8fafc;
   margin-bottom: 8px;
+}
+
+.galaxyLoadingState {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(226, 232, 240, 0.72);
+  pointer-events: none;
+  animation: galaxyLoadingFadeIn 240ms ease-out 180ms both;
+}
+
+.galaxyLoadingState__spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(226, 232, 240, 0.18);
+  border-top-color: rgba(226, 232, 240, 0.75);
+  animation: galaxyLoadingSpin 0.8s linear infinite;
+}
+
+@keyframes galaxyLoadingSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes galaxyLoadingFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .galaxyLoadingState__spinner {
+    animation-duration: 2.4s;
+  }
 }
 
 .galaxyEmptyState__msg {
@@ -3727,3 +3842,231 @@ html[data-browser="firefox"] .stanceGlow {
   outline: 2px solid #facc15;
   outline-offset: 2px;
 }
+
+/* Phones: the fixed disclaimer and the Statistics/Donate bar share the bottom
+   edge and overlapped. Lift the note above the bar. Inline styles set the
+   desktop position, hence !important. */
+@media (max-width: 720px) {
+  .footerNote {
+    bottom: 74px !important;
+    right: 12px;
+    font-size: 10.5px !important;
+    line-height: 1.35;
+  }
+}
+
+/* Info button that reveals the footer disclaimer on phones. */
+.footerInfoBtn {
+  display: none;
+}
+
+@media (max-width: 600px) and (max-aspect-ratio: 3/4), (max-height: 500px) and (orientation: landscape) {
+  .footerInfoBtn {
+    position: fixed;
+    left: 14px;
+    bottom: 22px;
+    z-index: 41;
+    display: inline-grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 50%;
+    background: rgba(15, 23, 42, 0.72);
+    color: rgba(226, 232, 240, 0.78);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .footerInfoBtn[aria-expanded="true"] {
+    color: #f8fafc;
+    border-color: rgba(148, 163, 184, 0.5);
+  }
+
+  .footerInfoBtn svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .footerNote {
+    display: none;
+  }
+
+  .footerNote.is-open {
+    display: block;
+    left: 12px !important;
+    right: 12px;
+    bottom: 70px !important;
+    max-width: none;
+    padding: 10px 12px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.94);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    opacity: 1 !important;
+    color: rgba(226, 232, 240, 0.88);
+    font-size: 12px !important;
+    pointer-events: auto !important;
+    z-index: 42 !important;
+  }
+}
+
+/* Tablet/narrow desktop: keep the note clear of the bottom-right bar. */
+@media (min-width: 721px) {
+  .footerNote {
+    max-width: calc(100vw - 470px);
+  }
+}
+
+/* Galaxy banner: on desktop the band is transparent to layout and the peer
+   galaxies are hidden (the corner "distant galaxies" do that job). */
+.galaxyHeaderNav__band {
+  display: contents;
+}
+
+.galaxyHeaderNav__peer {
+  display: none;
+}
+
+/* Phones: one scrollable banner — the other galaxies flank the current one,
+   which stays centred — replacing the distant galaxies drawn over the canvas. */
+@media (max-width: 600px) and (max-aspect-ratio: 3/4), (max-height: 500px) and (orientation: landscape) {
+  .galaxyHeaderNav__selector {
+    width: 100%;
+    max-width: none !important;
+  }
+
+  .galaxyHeaderNav__band {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+    mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  }
+
+  .galaxyHeaderNav__band::-webkit-scrollbar {
+    display: none;
+  }
+
+  .galaxyHeaderNav__band > .galaxyHeaderNav__closed {
+    flex: 0 0 min(52vw, 240px);
+    width: min(52vw, 240px);
+    min-width: 0;
+    max-width: min(52vw, 240px);
+    scroll-snap-align: center;
+  }
+
+  /* Keep the subtitle inside the centre slot: its desktop max-widths are
+     viewport-based and spilled under the neighbouring galaxies. */
+  .galaxyHeaderNav__band .galaxyHeaderNav__descRow {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .galaxyHeaderNav__band .galaxyHeaderNav__description {
+    max-width: 100% !important;
+    flex: 0 1 auto;
+  }
+
+  .galaxyHeaderNav__band .galaxyHeaderNav__github {
+    flex: 0 0 auto;
+  }
+
+  .galaxyHeaderNav__peer {
+    appearance: none;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 4px;
+    flex: 1 0 auto;
+    min-width: 54px;
+    min-height: 44px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: rgba(226, 232, 240, 0.58);
+    cursor: pointer;
+    scroll-snap-align: center;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .galaxyHeaderNav__peer:focus-visible,
+  .galaxyHeaderNav__peer:active {
+    outline: none;
+    color: rgba(226, 232, 240, 0.92);
+    background: rgba(148, 163, 184, 0.1);
+  }
+
+  .galaxyHeaderNav__peer:disabled {
+    opacity: 0.45;
+  }
+
+  .galaxyHeaderNav__peerGalaxy {
+    width: 32px;
+    height: 13px;
+    border-radius: 50%;
+    background: radial-gradient(
+      ellipse at center,
+      rgba(255, 255, 255, 0.95) 0 7%,
+      var(--peer-accent, #94a3b8) 24%,
+      transparent 72%
+    );
+    box-shadow: 0 0 12px var(--peer-glow, transparent);
+    transform: rotate(-14deg);
+    opacity: 0.85;
+  }
+
+  .galaxyHeaderNav__peerName {
+    max-width: 82px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 9.5px;
+    font-weight: 750;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--peer-accent, #94a3b8) 55%, rgba(226, 232, 240, 0.7));
+  }
+
+  .distantGalaxies {
+    display: none !important;
+  }
+}
+
+/* Phones on their side: one header row (logo mark | galaxy banner | search |
+   Options/Login) so the short screen goes to the graph, not two header rows. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .appHeader {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "brand center search controls";
+    column-gap: 8px;
+    row-gap: 6px;
+    padding: 6px 12px !important;
+  }
+
+  .appHeader__brandText {
+    position: absolute !important;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .galaxyHeaderNav__current {
+    font-size: 16px;
+  }
+
+  .galaxyHeaderNav__trigger {
+    padding: 2px 6px;
+  }
+}
+
+
