@@ -21,6 +21,39 @@ export function cloudFitViewport(height: number, width = Infinity): { top: numbe
   return { top, height: Math.max(1, h - top - bottom) };
 }
 
+/** A phone held upright: same thresholds as App's PHONE_PORTRAIT_MQ media query. */
+export function isPhonePortraitViewport(viewportWidth: number, viewportHeight: number): boolean {
+  const vw = Number(viewportWidth) || 0;
+  const vh = Number(viewportHeight) || 0;
+  return vw > 0 && vh > 0 && vw <= 600 && vw / vh <= 3 / 4;
+}
+
+/**
+ * Top clearance of the fit area on an upright phone: room for the selected
+ * user card that drops just below the header (the stance legend sits inside
+ * this band too). Much smaller than the 176 px narrow-screen clearance, which
+ * left dead space above the stacked clusters.
+ */
+export const PHONE_PORTRAIT_FIT_TOP = 72;
+
+/** Fit area on an upright phone: card/legend clearance on top, bottom bar below. */
+export function phonePortraitFitViewport(height: number): { top: number; height: number } {
+  const h = Math.max(1, Number(height) || 1);
+  const bottom = Math.min(80, h * 0.14);
+  return { top: PHONE_PORTRAIT_FIT_TOP, height: Math.max(1, h - PHONE_PORTRAIT_FIT_TOP - bottom) };
+}
+
+/** The fit area the graph uses for a canvas of this size in this viewport. */
+export function graphFitViewport(
+  canvasHeight: number,
+  canvasWidth: number,
+  viewport: { width: number; height: number }
+): { top: number; height: number } {
+  return isPhonePortraitViewport(viewport.width, viewport.height)
+    ? phonePortraitFitViewport(canvasHeight)
+    : cloudFitViewport(canvasHeight, canvasWidth);
+}
+
 /** Prefer a real container rect; reject zero/invalid measurements. */
 export function sizeFromContainerRect(rect: { width: number; height: number } | null | undefined): Size | null {
   if (!rect) return null;

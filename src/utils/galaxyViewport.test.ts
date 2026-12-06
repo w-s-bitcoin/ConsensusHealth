@@ -4,6 +4,10 @@ import {
   defaultUserCamera,
   cloudFitViewport,
   fittedBoundsScreenCenter,
+  graphFitViewport,
+  isPhonePortraitViewport,
+  PHONE_PORTRAIT_FIT_TOP,
+  phonePortraitFitViewport,
   fitTranslationForBounds,
   observeContainerSize,
   sizeFromContainerRect,
@@ -249,4 +253,23 @@ test("canvas bitmap equals CSS size × DPR for 1280×659 wrapper", () => {
   assert.equal(Math.floor(ch * dpr), 823);
   // Stale full-window 720h would produce 900 bitmap height — must not be used.
   assert.notEqual(Math.floor(720 * dpr), Math.floor(ch * dpr));
+});
+
+
+test("phone portrait detection matches the PHONE_PORTRAIT_MQ thresholds", () => {
+  assert.equal(isPhonePortraitViewport(390, 844), true);
+  assert.equal(isPhonePortraitViewport(320, 640), true);
+  assert.equal(isPhonePortraitViewport(570, 958), true); // narrow upright desktop window
+  assert.equal(isPhonePortraitViewport(601, 1200), false); // wider than 600
+  assert.equal(isPhonePortraitViewport(500, 600), false); // not tall enough (5:6)
+  assert.equal(isPhonePortraitViewport(844, 390), false); // landscape
+});
+
+test("phone portrait fit keeps card clearance on top and clears the bottom bar", () => {
+  const fit = phonePortraitFitViewport(730);
+  assert.equal(fit.top, PHONE_PORTRAIT_FIT_TOP);
+  assert.equal(fit.top + fit.height, 730 - 80);
+  assert.ok(fit.top < cloudFitViewport(730, 390).top, "less dead space than the narrow-screen fit");
+  assert.deepEqual(graphFitViewport(730, 390, { width: 390, height: 844 }), fit);
+  assert.deepEqual(graphFitViewport(730, 1440, { width: 1440, height: 900 }), cloudFitViewport(730, 1440));
 });

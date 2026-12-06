@@ -733,7 +733,9 @@ test.describe("10b — Name the PoW change fork page retired", () => {
       for (const path of ["/", "/bip/54"]) {
         await page.goto(path);
         await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
-        await expect(page.locator(".distantGalaxy").first()).toBeVisible({ timeout: 15_000 });
+        // Phones show the side galaxies in the header banner; wider screens draw them in the scene.
+        const side = vp.name === "phone" ? ".galaxyHeaderNav__peer" : ".distantGalaxy";
+        await expect(page.locator(side).first()).toBeVisible({ timeout: 15_000 });
         await expect(page.getByRole("button", { name: "Discover a hidden galaxy" })).toHaveCount(0);
         await expect(page.locator(".hiddenGalaxyStar")).toHaveCount(0);
       }

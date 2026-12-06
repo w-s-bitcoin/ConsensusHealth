@@ -165,6 +165,7 @@ import {
   defaultUserCamera,
   fitTranslationForBounds,
   cloudFitViewport,
+  phonePortraitFitViewport,
   observeContainerSize,
   sizeFromContainerRect,
 } from "./utils/galaxyViewport";
@@ -1445,7 +1446,7 @@ export default function App() {
     equalGridStacked
       ? // Lay out for the phone fit area (see cloudViewport in draw) so the
         // fit doesn't shrink it and squeeze the label gutters between bands.
-        layoutEqualSizeGridStacked(list, labelsMap, w, Math.max(10, h - 34 - Math.min(80, h * 0.14)))
+        layoutEqualSizeGridStacked(list, labelsMap, w, Math.max(10, phonePortraitFitViewport(h).height))
       : layoutEqualSizeGrid(list, labelsMap, w, h);
   const [dimOthersEnabled] = useState(false);
   const [historyPlaybackPlaying, setHistoryPlaybackPlaying] = useState(false);
@@ -6660,7 +6661,7 @@ export default function App() {
       // only keep room for the top cluster label, and clear the bottom bar (the
       // disclaimer sits behind an info button on phones).
       const baseViewport = layoutTransposed || equalGridStacked
-        ? { top: 34, height: Math.max(1, ch - 34 - Math.min(80, ch * 0.14)) }
+        ? phonePortraitFitViewport(ch)
         : cloudFitViewport(ch, cw);
       // Keep the cluster legend (top, centred) clear of the avatars.
       const legendH = computeClusterLegend(nodes, labels, cw).height;
@@ -8215,7 +8216,11 @@ export default function App() {
           : undefined
       }
     >
-      <div ref={headerRef} className="appHeader" style={styles.header}>
+      <div
+        ref={headerRef}
+        className={`appHeader${me?.authenticated ? " appHeader--signedIn" : ""}`}
+        style={styles.header}
+      >
         {brandTitle}
         <div
           ref={searchWrapRef}
@@ -8392,14 +8397,26 @@ export default function App() {
           <div ref={adminOptionsRef} style={styles.optionsWrap}>
             <button
               type="button"
-              className="toolbarBtn"
+              className="toolbarBtn optionsBtn"
               onClick={() => setAdminOptionsOpen((v) => !v)}
               disabled={Boolean(me?.authenticated) && authBusy}
               title="Options"
               aria-haspopup="menu"
               aria-expanded={adminOptionsOpen}
             >
-              Options
+              {/* Narrow phones, signed in: the label is visually hidden (still the
+                  accessible name) and a gear shows, so the controls fit. */}
+              <span className="optionsBtn__label">Options</span>
+              <svg className="optionsBtn__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Zm7.4-3.2c0-.4 0-.8-.1-1.2l2-1.6-2-3.4-2.4 1a7.3 7.3 0 0 0-2-1.2L14.5 3h-4l-.4 2.6c-.7.3-1.4.7-2 1.2l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h4l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2Z"
+                />
+              </svg>
             </button>
             {adminOptionsOpen && (
               <div ref={optionsMenuRef} style={styles.optionsMenu}>

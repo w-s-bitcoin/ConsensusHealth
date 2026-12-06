@@ -47,7 +47,8 @@ test("selected avatar card has no close X button and can show full explanation",
 test("mobile header stacks brand, galaxy title, and search without absolute overlap", () => {
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(here, "..", "index.css"), "utf8");
-  assert.match(appSrc, /className="appHeader"/);
+  // Static class, or a template that adds modifiers such as appHeader--signedIn.
+  assert.match(appSrc, /className=(?:"appHeader"|\{`appHeader\$\{)/);
   assert.match(appSrc, /appHeader__brand/);
   assert.match(appSrc, /appHeader__search/);
   assert.match(appSrc, /appHeader__center/);

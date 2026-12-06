@@ -4070,3 +4070,31 @@ html[data-browser="firefox"] .stanceGlow {
 }
 
 
+
+/* Options button: text by default; a gear on narrow phones when signed in
+   (Options + position + avatar would otherwise push search onto the logo). */
+.optionsBtn__icon {
+  display: none;
+  width: 18px;
+  height: 18px;
+}
+
+@media (max-width: 400px) {
+  .appHeader--signedIn .optionsBtn {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
+
+  .appHeader--signedIn .optionsBtn__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .appHeader--signedIn .optionsBtn__icon {
+    display: block;
+  }
+}
