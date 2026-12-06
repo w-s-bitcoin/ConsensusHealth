@@ -110,8 +110,8 @@ test("summarizeJoinDateYears counts known and unknown", () => {
 test("OPTIONS_MENU_JOIN_DATE_LABEL is last option contract", () => {
   // Documented Options order contract used by UI tests.
   const OPTIONS_ORDER = [
+    "With explanations",
     "Equal avatar size",
-    "Edit positions on graph",
     "Plebs (<3k followers)",
     "Influencers (>3k followers)",
     "Seeded only (never self-set)",

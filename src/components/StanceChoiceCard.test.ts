@@ -81,7 +81,7 @@ test("self-service stance writes are enabled for ongoing proposals; final stays 
   assert.match(adminHandlerSrc, /proposal_stances_frozen/);
   assert.doesNotMatch(adminHandlerSrc, /editingSelf/);
   assert.match(appSrc, /Set user position/);
-  assert.match(appSrc, /Edit positions on graph/);
+  assert.doesNotMatch(appSrc, /Edit positions on graph/);
   assert.match(appSrc, /\/api\/stance/);
   assert.match(appSrc, /saveOwnStanceChoice/);
 });
