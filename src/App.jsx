@@ -19,7 +19,13 @@ import {
 } from "./utils/perfDebug";
 import { isChromium, isFirefox } from "./utils/browser";
 import { clearCanvasBitmap } from "./utils/canvasClear";
-import { drawExplanationBadge } from "./utils/explanationBadge";
+import {
+  badgeContains,
+  paintExplanationBadge,
+  placeExplanationBadges,
+} from "./utils/explanationBadge";
+import { explanationForDisplay, HAS_EXPLANATION_LABEL } from "./utils/explanationDisplay";
+import AvatarKeyboardNav from "./components/AvatarKeyboardNav";
 import { resolveCanvasDpr, syncWrapperCanvas } from "./utils/canvasDpr";
 import { createGraphIdleScheduler } from "./utils/graphIdleScheduler";
 import { parseDebugGlowParams, resolveGlowProfile, scaleRgbaAlpha } from "./utils/glowRendering";
@@ -1103,6 +1109,8 @@ export default function App() {
   const [seedOnlyMode, setSeedOnlyMode] = useState(false);
   const [selfReportedMode, setSelfReportedMode] = useState(false);
   const [influencersMode, setInfluencersMode] = useState(false);
+  /** "With explanations" roster filter (session-only, default off). */
+  const [explanationsOnly, setExplanationsOnly] = useState(false);
   const [joinDateFilterEnabled, setJoinDateFilterEnabled] = useState(false);
   // Draft years drive slider UI during drag; committed years drive graph membership.
   const [joinDateMinYear, setJoinDateMinYear] = useState(null);
@@ -1881,7 +1889,9 @@ export default function App() {
   const joinDateFilterActive =
     joinDateFilterEnabled && joinDateCommittedMin != null && joinDateCommittedMax != null;
 
-  const visibleAccounts = useMemo(() => {
+  // Roster after every intentional filter EXCEPT "With explanations". Stance totals
+  // and filter-emptiness messages use this full set of responses.
+  const filterBaseAccounts = useMemo(() => {
     if (!joinDateFilterActive) return provenanceFilteredAccounts;
     return filterAccountsByJoinDate(
       provenanceFilteredAccounts,
@@ -1896,10 +1906,25 @@ export default function App() {
     joinDateCommittedMax,
   ]);
 
+  const explanationEligibleKeys = useMemo(() => {
+    const keys = new Set();
+    for (const a of filterBaseAccounts) {
+      if (explanationForDisplay(a?.stance_explanation, getAccountStanceValue(a, labels), activeProposalId)) {
+        keys.add(normalizeHandle(a?.handle));
+      }
+    }
+    return keys;
+  }, [filterBaseAccounts, labels, activeProposalId]);
+
+  const visibleAccounts = useMemo(() => {
+    if (!explanationsOnly) return filterBaseAccounts;
+    return filterBaseAccounts.filter((a) => explanationEligibleKeys.has(normalizeHandle(a?.handle)));
+  }, [filterBaseAccounts, explanationsOnly, explanationEligibleKeys]);
+
   const joinDateFilterStats = useMemo(() => {
     // Preview count follows draft slider years while dragging; graph uses committed.
     if (!joinDateFilterEnabled || joinDateMinYear == null || joinDateMaxYear == null) {
-      return { unknownHiddenCount: 0, showingCount: visibleAccounts.length, totalCount: accounts.length };
+      return { unknownHiddenCount: 0, showingCount: filterBaseAccounts.length, totalCount: accounts.length };
     }
     const summary = summarizeJoinDateYears(provenanceFilteredAccounts);
     const preview = filterAccountsByJoinDate(
@@ -1918,7 +1943,7 @@ export default function App() {
     joinDateMinYear,
     joinDateMaxYear,
     provenanceFilteredAccounts,
-    visibleAccounts.length,
+    filterBaseAccounts.length,
     accounts.length,
   ]);
 
@@ -1935,7 +1960,7 @@ export default function App() {
   // the visitor asked for a different group, so stale pan/zoom must not carry over.
   const membershipFilterSignature = `${plebsMode ? 1 : 0}|${influencersMode ? 1 : 0}|${seedOnlyMode ? 1 : 0}|${
     selfReportedMode ? 1 : 0
-  }|${joinDateFilterActive ? `${joinDateCommittedMin}-${joinDateCommittedMax}` : "off"}`;
+  }|${joinDateFilterActive ? `${joinDateCommittedMin}-${joinDateCommittedMax}` : "off"}|${explanationsOnly ? 1 : 0}`;
   const membershipFilterSignatureRef = useRef(membershipFilterSignature);
   membershipFilterSignatureRef.current = membershipFilterSignature;
   const appliedFilterSignatureRef = useRef(null);
@@ -2022,12 +2047,35 @@ export default function App() {
     if (!selectedHandle) return null;
     const key = normalizeHandle(selectedHandle);
     const account = accountByHandle.get(key) || null;
-    const exp = account?.stance_explanation;
-    if (!exp?.tweet_text || !exp?.canonical_url) return null;
     const stance = getAccountStanceValue(account || { handle: key }, labels);
-    if (exp.stance_at_verification && stance && exp.stance_at_verification !== stance) return null;
-    return exp;
-  }, [selectedHandle, accountByHandle, labels]);
+    return explanationForDisplay(account?.stance_explanation, stance, activeProposalId);
+  }, [selectedHandle, accountByHandle, labels, activeProposalId]);
+
+  // Keyboard order follows the cloud's columns (against | neutral | approve), then size.
+  const avatarKeyboardOptions = useMemo(() => {
+    const column = { against: 0, neutral: 1, approve: 2 };
+    const rows = [];
+    for (const a of visibleAccounts) {
+      const key = normalizeHandle(a?.handle);
+      if (!key) continue;
+      const stance = getAccountStanceValue(a, labels);
+      const stanceText = stanceLabel(activeProposal, stance) || stance || "unlabeled";
+      const parts = [`@${key}`, stanceText];
+      if (explanationEligibleKeys.has(key)) parts.push(HAS_EXPLANATION_LABEL);
+      rows.push({
+        key,
+        label: parts.join(", "),
+        col: column[stance] ?? 1,
+        followers: getFollowersFromUser(a).followers,
+      });
+    }
+    rows.sort((p, q) => p.col - q.col || q.followers - p.followers || (p.key < q.key ? -1 : p.key > q.key ? 1 : 0));
+    return rows;
+  }, [visibleAccounts, labels, activeProposal, explanationEligibleKeys]);
+  const onAvatarKeyboardActiveChange = useCallback((key) => {
+    kbFocusHandleRef.current = key || null;
+    drawRef.current?.();
+  }, []);
   const donationAddress = String(me?.donation_btc_address || "bc1qxum7h6z90ynk889j0vr9j7pasqxj9f7qgeqxq7").trim();
   const statisticsData = useMemo(() => {
     const num = (v) => {
@@ -2044,7 +2092,7 @@ export default function App() {
     const canonicalById = new Map();
     const canonicalByHandle = new Map();
 
-    for (const a of visibleAccounts) {
+    for (const a of filterBaseAccounts) {
       const handle =
         normalizeHandle(a?.handle) ||
         normalizeHandle(a?.username) ||
@@ -2187,7 +2235,7 @@ export default function App() {
         : [],
       generatedAtISO: String(statsData?.generated_at || new Date().toISOString()),
     };
-  }, [statsData, visibleAccounts, labels, followerFilterActive, statsError]);
+  }, [statsData, filterBaseAccounts, labels, followerFilterActive, statsError]);
 
   async function refreshStatsNow() {
     await fetchStats({ forceLoading: false });
@@ -3286,6 +3334,12 @@ export default function App() {
     ch: 0,
   });
   const suppressStarfieldRef = useRef(false);
+  /** Badges painted in the last full frame: [{ node, circle }] in canvas CSS px. */
+  const badgeHitsRef = useRef([]);
+  /** Normalized handle of the keyboard-focused avatar (drawn focus ring), or null. */
+  const kbFocusHandleRef = useRef(null);
+  /** Visible keyboard-focus hint chip; draw() flags when the avatar is off screen. */
+  const kbHintRef = useRef(null);
   const canvasRectRef = useRef(null);
   const worldLayerVersionRef = useRef(0);
   const cameraInteractApiRef = useRef({
@@ -4747,6 +4801,7 @@ export default function App() {
    */
   function onNodeRosterRebuilt() {
     frozenFitRef.current = null;
+    badgeHitsRef.current = [];
     invalidatePanLayer();
     const sig = membershipFilterSignatureRef.current;
     const applied = appliedFilterSignatureRef.current;
@@ -4850,8 +4905,13 @@ export default function App() {
   function resolveDrawExplanation(n) {
     // Read current presentation data, not the snapshot captured by the layout.
     const account = accountByHandleRef.current.get(normalizeHandle(n.handle));
-    return publicExplanationForStance(account?.stance_explanation, getNodeStance(n, labelsRef.current));
+    return explanationForDisplay(
+      account?.stance_explanation,
+      getNodeStance(n, labelsRef.current),
+      activeProposalRef.current?.id
+    );
   }
+
 
   function resolveIntroAvatarUrl(item) {
     const baseNoSlash = getBase().replace(/\/$/, "");
@@ -5536,7 +5596,7 @@ export default function App() {
         ctx.rect(drawX, drawY, drawSide, drawSide);
       }
       ctx.stroke();
-      drawExplanationBadge(ctx, resolveDrawExplanation(n), drawX, drawY, drawSide, scale);
+      // No badge on transient intro avatars: they bypass collision placement.
     }
     ctx.restore();
   }
@@ -5986,12 +6046,22 @@ export default function App() {
         ctx.rect(drawX, drawY, drawSide, drawSide);
       }
       ctx.stroke();
-      ctx.save();
-      ctx.globalAlpha *= alpha;
-      drawExplanationBadge(ctx, resolveDrawExplanation(n), drawX, drawY, drawSide, scale);
       ctx.restore();
-      ctx.restore();
+      // Badges are placed and painted after every avatar, in screen space, so a
+      // badge can be rejected when it would touch any neighbour's current extent.
+      const handleKey = normalizeHandle(n.handle);
+      frameAvatars.push({
+        key: handleKey,
+        node: motionOverride ? null : n,
+        x: drawX * scale + tx,
+        y: drawY * scale + ty,
+        side: drawSide * scale,
+        eligible: !motionOverride && Boolean(resolveDrawExplanation(n)),
+        priority: isSelected ? 3e6 : handleKey === kbFocusHandleRef.current ? 2e6 : isHovered ? 1e6 : drawSide,
+        alpha: alpha * (shouldDim ? 0.6 : 1) * Math.max(0, motionOpacity),
+      });
     };
+    const frameAvatars = [];
 
     const curHover = hoverRef.current;
     const curSelected = selectedHandleRef.current;
@@ -6109,6 +6179,40 @@ export default function App() {
 
     ctx.restore();
 
+    {
+      // Explanation badges + keyboard focus ring, in screen px.
+      const placed = placeExplanationBadges(frameAvatars);
+      const hits = [];
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (const a of frameAvatars) {
+        const c = placed.get(a.key);
+        if (!c || !a.node) continue;
+        ctx.globalAlpha = a.alpha;
+        paintExplanationBadge(ctx, c);
+        if (a.alpha > 0.5) hits.push({ node: a.node, circle: c });
+      }
+      badgeHitsRef.current = hits;
+      const focusKey = kbFocusHandleRef.current;
+      if (focusKey) {
+        const f = frameAvatars.find((a) => a.key === focusKey && a.node);
+        const onScreen = Boolean(f) && f.x < cw && f.y < ch && f.x + f.side > 0 && f.y + f.side > 0;
+        const hint = kbHintRef.current;
+        if (hint && hint.dataset.offscreen !== (onScreen ? "0" : "1")) hint.dataset.offscreen = onScreen ? "0" : "1";
+        if (f) {
+          const pad = 4;
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "rgba(2,6,23,0.95)";
+          ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#facc15";
+          ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
+        }
+      }
+      ctx.restore();
+    }
+
     if (playbackActive && pb.currentHandle && (pb.phase === "hold" || pb.phase === "move")) {
       const nowOv = performance.now();
       const nh = normalizeHandle(pb.currentHandle);
@@ -6176,7 +6280,7 @@ export default function App() {
           ctx.rect(drawX, drawY, sidePx, sidePx);
         }
         ctx.stroke();
-        drawExplanationBadge(ctx, resolveDrawExplanation(nin), drawX, drawY, sidePx);
+        // No badge on the transient playback avatar (not collision-placed).
       }
     }
 
@@ -6346,6 +6450,14 @@ export default function App() {
 
   // Hit test squares (screen -> world using current view)
   function hitTest(mx, my) {
+    // A visible badge protrudes past its avatar's corner; it selects that avatar.
+    // Placement guarantees it never overlaps a neighbour, so no neighbour is stolen.
+    if (!cameraInteractingRef.current) {
+      const hits = badgeHitsRef.current;
+      for (let i = hits.length - 1; i >= 0; i--) {
+        if (badgeContains(hits[i].circle, mx, my) && nodesRef.current.includes(hits[i].node)) return hits[i].node;
+      }
+    }
     const v = viewRef.current || { scale: 1, tx: 0, ty: 0 };
     const wx = (mx - v.tx) / v.scale;
     const wy = (my - v.ty) / v.scale;
@@ -6466,7 +6578,11 @@ export default function App() {
   // Shared selection used by both desktop click and mobile tap so behavior
   // (popup open/close + manual-edit) stays identical across input types.
   function selectAtCanvasPoint(mx, my) {
-    const n = hitTest(mx, my);
+    selectNode(hitTest(mx, my));
+  }
+
+  /** Same selection for mouse, touch and keyboard. */
+  function selectNode(n) {
     if (!n) {
       setSelectedHandle(null);
       return;
@@ -6507,6 +6623,11 @@ export default function App() {
   }
 
   selectAtPointRef.current = selectAtCanvasPoint;
+
+  function activateAvatarFromKeyboard(key) {
+    const n = nodesRef.current.find((nn) => normalizeHandle(nn.handle) === key);
+    if (n) selectNode(n);
+  }
 
   function onClick(e) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -6876,23 +6997,41 @@ export default function App() {
               {selectedHeaderExplanation ? (
                 <div className="selectedUserCard__explanation">
                   <div className="selectedUserCard__explanationLabel">Stance explanation</div>
-                  <div className="selectedUserCard__explanationText">
-                    {String(selectedHeaderExplanation.tweet_text || "")}
-                  </div>
-                  <a
-                    className="selectedUserCard__explanationLink"
-                    href={selectedHeaderExplanation.canonical_url}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    View post on X
-                  </a>
+                  {selectedHeaderExplanation.text ? (
+                    <div className="selectedUserCard__explanationText">{selectedHeaderExplanation.text}</div>
+                  ) : null}
+                  {selectedHeaderExplanation.url ? (
+                    <a
+                      className="selectedUserCard__explanationLink"
+                      href={selectedHeaderExplanation.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      View post on X
+                    </a>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           ) : null}
         </div>
         <div className="appHeader__controls" style={styles.controls}>
+          {!showOverview ? (
+            <button
+              type="button"
+              className={`explanationToggle${explanationsOnly ? " is-on" : ""}`}
+              aria-pressed={explanationsOnly}
+              onClick={() => setExplanationsOnly((v) => !v)}
+              title="Show only accounts that explain their stance"
+            >
+              <svg className="explanationToggle__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="10" r="10" fill="#0b1220" />
+                <path d="M5 5.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H9.4L6.6 16l.5-2.5H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" fill="#fff" />
+                <path d="M6.8 8.2h6.4M6.8 10.8h4.6" stroke="#0b1220" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+              <span>With explanations</span>
+            </button>
+          ) : null}
           <div style={styles.accountBar}>
           <div ref={adminOptionsRef} style={styles.optionsWrap}>
             <button
@@ -7276,14 +7415,33 @@ export default function App() {
                   pointerEvents: historyPlaybackPlaying ? "none" : "auto",
                 }}
               />
-              {joinDateFilterActive && visibleAccounts.length === 0 ? (
+              <AvatarKeyboardNav
+                label={`Avatars in ${activeProposal?.shortName || "this galaxy"}`}
+                options={avatarKeyboardOptions}
+                selectedKey={selectedHandle ? normalizeHandle(selectedHandle) : null}
+                onActivate={activateAvatarFromKeyboard}
+                onActiveChange={onAvatarKeyboardActiveChange}
+                hintRef={kbHintRef}
+              />
+              {joinDateFilterActive && filterBaseAccounts.length === 0 ? (
                 <div className="joinDateEmptyMsg" role="status">
                   No accounts joined X in this range.
                 </div>
               ) : null}
+              {!loading && explanationsOnly && filterBaseAccounts.length > 0 && visibleAccounts.length === 0 ? (
+                <div className="galaxyEmptyState" role="status" data-testid="explanations-empty">
+                  <div className="galaxyEmptyState__title">No stance explanations yet</div>
+                  <div className="galaxyEmptyState__msg">
+                    {filterBaseAccounts.length === 1
+                      ? "1 response is hidden"
+                      : `${filterBaseAccounts.length} responses are hidden`}{" "}
+                    because none include an explanation. Turn off “With explanations” to see them.
+                  </div>
+                </div>
+              ) : null}
               {!loading &&
               !joinDateFilterActive &&
-              visibleAccounts.length === 0 &&
+              filterBaseAccounts.length === 0 &&
               activeProposalId !== DEFAULT_PROPOSAL_ID ? (
                 <div className="galaxyEmptyState" role="status">
                   <div className="galaxyEmptyState__title">{activeProposal?.shortName || "Galaxy"}</div>

@@ -276,7 +276,9 @@ button:focus-visible {
   text-decoration: underline;
 }
 
-@media (min-width: 721px) {
+/* One-row header only where brand, centred title/description and controls (incl.
+   the "With explanations" toggle) fit side by side; below that use the two-row grid. */
+@media (min-width: 1300px) {
   .appHeader {
     justify-content: flex-start !important;
     gap: 16px !important;
@@ -287,7 +289,7 @@ button:focus-visible {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 1299px) {
   .appHeader {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr) auto auto;
@@ -3630,4 +3632,117 @@ html[data-browser="firefox"] .stanceGlow {
     height: 26px;
     filter: brightness(1.2);
   }
+}
+
+/* "With explanations" roster filter: its own chip beside the account/Options bar. */
+.explanationToggle {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px 0 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(17, 24, 39, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.explanationToggle:hover {
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.explanationToggle:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 2px;
+}
+
+.explanationToggle.is-on {
+  border-color: rgba(255, 255, 255, 0.85);
+  background: rgba(248, 250, 252, 0.16);
+  color: #ffffff;
+}
+
+.explanationToggle__icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+}
+
+/* Keyboard avatar list: focusable but visually off-canvas; focus is drawn on the canvas. */
+.avatarKeyboardNav {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 520px) {
+  .appHeader__controls {
+    flex-wrap: wrap !important;
+    row-gap: 6px;
+    justify-content: flex-end !important;
+  }
+
+  .explanationToggle {
+    height: 34px;
+    padding: 0 10px 0 8px;
+  }
+}
+
+.avatarKeyboardNav__hint {
+  position: absolute;
+  left: 50%;
+  bottom: 56px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: min(92%, 520px);
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 2px solid #facc15;
+  background: rgba(2, 6, 23, 0.88);
+  color: #f8fafc;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.avatarKeyboardNav__hintLabel {
+  font-weight: 700;
+}
+
+.avatarKeyboardNav__hintKeys {
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.avatarKeyboardNav__hintOff {
+  display: none;
+  color: #fde68a;
+}
+
+.avatarKeyboardNav__hint[data-offscreen="1"] .avatarKeyboardNav__hintOff {
+  display: block;
 }
