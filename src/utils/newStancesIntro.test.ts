@@ -5,6 +5,14 @@ import { NEW_STANCES_PUBLIC_ENABLED } from "../config/newStances.js";
 import {
   LAST_SEEN_MARKER_KEY,
   PLAYING_SESSION_KEY,
+  clearPlayingSession,
+  deferredIntroEvents,
+  lastSeenMarkerKey,
+  lockIntroSession,
+  playingSessionKey,
+  releaseIntroSessionLock,
+  resetIntroSessionLockForTests,
+  resolveIntroMarker,
   computeFlightScreenPos,
   computeIntroBandLiftPx,
   computeStagingLayouts,
@@ -67,8 +75,8 @@ function sampleEvent(id: number, xUserId: string, stance: "against" | "neutral" 
   };
 }
 
-test("archived BIP disables the public new-stances intro", () => {
-  assert.equal(NEW_STANCES_PUBLIC_ENABLED, false);
+test("public new-stances intro is enabled (every galaxy)", () => {
+  assert.equal(NEW_STANCES_PUBLIC_ENABLED, true);
   const d = resolveShowIntroDecision({ publicEnabled: true });
   assert.equal(d.show, true);
   assert.equal(d.publicEnabled, true);
@@ -130,8 +138,10 @@ test("public mode persists marker when not in debug", () => {
 
 test("corrupt localStorage marker returns null", () => {
   const s = memStorage();
+  s.setItem(lastSeenMarkerKey("bip54")!, "{not-json");
+  assert.equal(readLastSeenMarker(s, "bip54"), null);
   s.setItem(LAST_SEEN_MARKER_KEY, "{not-json");
-  assert.equal(readLastSeenMarker(s), null);
+  assert.equal(readLastSeenMarker(s, "bip110"), null);
 });
 
 test("normalizeIntroEvents dedupes to latest per user and caps at 9", () => {
@@ -177,21 +187,21 @@ test("skipped unseen events beyond the 9-cap are not in the marker batch", () =>
 
 test("localStorage marker roundtrip", () => {
   const s = memStorage();
-  writeLastSeenMarker(s, { eventId: 77, createdAt: "2026-07-15T12:00:00.000Z" });
-  assert.deepEqual(readLastSeenMarker(s), { eventId: 77, createdAt: "2026-07-15T12:00:00.000Z" });
-  const raw = s.getItem(LAST_SEEN_MARKER_KEY);
+  writeLastSeenMarker(s, "quantum-freeze", { eventId: 77, createdAt: "2026-07-15T12:00:00.000Z" });
+  assert.deepEqual(readLastSeenMarker(s, "quantum-freeze"), { eventId: 77, createdAt: "2026-07-15T12:00:00.000Z" });
+  const raw = s.getItem(lastSeenMarkerKey("quantum-freeze")!);
   assert.ok(raw);
   assert.deepEqual(JSON.parse(raw!), { eventId: 77, createdAt: "2026-07-15T12:00:00.000Z" });
 });
 
 test("refresh mid-animation defers replay while session is fresh", () => {
   const session = memStorage();
-  writePlayingSession(session, {
+  writePlayingSession(session, "bip54", {
     batchId: "batch-1",
     eventIds: [10, 11],
     startedAt: new Date().toISOString(),
   });
-  const playing = readPlayingSession(session);
+  const playing = readPlayingSession(session, "bip54");
   assert.ok(playing);
   assert.equal(
     shouldDeferIntroForPlayingSession(playing, {
@@ -204,12 +214,12 @@ test("refresh mid-animation defers replay while session is fresh", () => {
 
 test("stale in-progress session does not block a new intro", () => {
   const session = memStorage();
-  writePlayingSession(session, {
+  writePlayingSession(session, "bip54", {
     batchId: "batch-1",
     eventIds: [10],
     startedAt: new Date(Date.now() - 120_000).toISOString(),
   });
-  assert.equal(readPlayingSession(session), null);
+  assert.equal(readPlayingSession(session, "bip54"), null);
   assert.equal(
     shouldDeferIntroForPlayingSession(null, {
       publicEnabled: true,
@@ -446,8 +456,83 @@ test("flight interpolates avatar size and fades handle label", () => {
   assert.equal(done.labelOpacity, 0);
 });
 
-test("storage keys are versioned v2", () => {
+test("storage keys: legacy global v2 kept for BIP110 history; per-galaxy v3 keys", () => {
   assert.equal(LAST_SEEN_MARKER_KEY, "consensus_health_last_seen_stance_event_v2");
   assert.equal(PLAYING_SESSION_KEY, "consensus_health_new_stances_playing_v2");
+  assert.equal(lastSeenMarkerKey("Quantum-Freeze"), "consensus_health_last_seen_stance_event_v3:quantum-freeze");
+  assert.equal(playingSessionKey("bip54"), "consensus_health_new_stances_playing_v3:bip54");
+  for (const bad of ["", " ", "../x", "a b", null, undefined]) {
+    assert.equal(lastSeenMarkerKey(bad), null);
+    assert.equal(playingSessionKey(bad), null);
+  }
   assert.equal(INTRO_MAX_USERS, 9);
+});
+
+test("markers are independent per galaxy; legacy global marker applies to BIP110 only", () => {
+  const s = memStorage();
+  const legacy = { eventId: 40, createdAt: "2026-03-01T00:00:00.000Z" };
+  s.setItem(LAST_SEEN_MARKER_KEY, JSON.stringify(legacy));
+  assert.deepEqual(readLastSeenMarker(s, "bip110"), legacy);
+  for (const other of ["bip54", "bip448", "bip460", "quantum-freeze"]) assert.equal(readLastSeenMarker(s, other), null);
+  writeLastSeenMarker(s, "bip54", { eventId: 7, createdAt: "2026-07-01T00:00:00.000Z" });
+  assert.equal(readLastSeenMarker(s, "quantum-freeze"), null);
+  assert.equal(readLastSeenMarker(s, "bip54")!.eventId, 7);
+  // A per-galaxy BIP110 marker supersedes the legacy one; the legacy key is never rewritten.
+  writeLastSeenMarker(s, "bip110", { eventId: 41, createdAt: "2026-03-02T00:00:00.000Z" });
+  assert.equal(readLastSeenMarker(s, "bip110")!.eventId, 41);
+  assert.deepEqual(JSON.parse(s.getItem(LAST_SEEN_MARKER_KEY)!), legacy);
+  // Invalid scope never reads or writes anything.
+  writeLastSeenMarker(s, "", { eventId: 99, createdAt: "2026-07-01T00:00:00.000Z" });
+  assert.equal(readLastSeenMarker(s, ""), null);
+});
+
+test("playing sessions are independent per galaxy", () => {
+  const session = memStorage();
+  writePlayingSession(session, "bip54", { batchId: "b", eventIds: [3], startedAt: new Date().toISOString() });
+  assert.ok(readPlayingSession(session, "bip54"));
+  assert.equal(readPlayingSession(session, "quantum-freeze"), null);
+  clearPlayingSession(session, "quantum-freeze");
+  assert.ok(readPlayingSession(session, "bip54"));
+  clearPlayingSession(session, "bip54");
+  assert.equal(readPlayingSession(session, "bip54"), null);
+});
+
+test("session locks: per galaxy, owner-only release, stale A→B→A request cannot free the newer lock", () => {
+  resetIntroSessionLockForTests();
+  const a1 = lockIntroSession("bip54");
+  assert.ok(a1);
+  assert.equal(lockIntroSession("bip54"), null, "duplicate start in the same page load");
+  assert.ok(lockIntroSession("quantum-freeze"), "other galaxy independent");
+  // Navigation away aborts A's fetch and frees A immediately.
+  assert.equal(releaseIntroSessionLock("bip54", a1), true);
+  const a2 = lockIntroSession("bip54");
+  assert.ok(a2);
+  // The stale first request finishes later: its release is a no-op.
+  assert.equal(releaseIntroSessionLock("bip54", a1), false);
+  assert.equal(lockIntroSession("bip54"), null, "newer request still owns the lock");
+  assert.equal(releaseIntroSessionLock("bip54", null), false);
+  assert.equal(releaseIntroSessionLock("bip54", a2), true);
+  assert.equal(lockIntroSession(""), null);
+  resetIntroSessionLockForTests();
+});
+
+test("marker: newest displayed, but never past a deferred (filtered or unlanded) event", () => {
+  const ev = (id: number) => ({ eventId: id, createdAt: sampleEvent(id, `u${id}`, "neutral").createdAt });
+  assert.deepEqual(resolveIntroMarker({ displayed: [ev(3), ev(9), ev(5)] }), ev(9));
+  // Deferred event 6 must stay unseen: stop at the newest displayed older than it.
+  assert.deepEqual(resolveIntroMarker({ displayed: [ev(3), ev(9), ev(5)], deferred: [ev(6)] }), ev(5));
+  assert.equal(resolveIntroMarker({ displayed: [ev(7), ev(9)], deferred: [ev(6)] }), null);
+  assert.equal(resolveIntroMarker({ displayed: [] }), null);
+  // Interrupted mid-flight: only landed are displayed, unlanded deferred.
+  assert.deepEqual(resolveIntroMarker({ displayed: [ev(2)], deferred: [ev(8), ev(4)] }), ev(2));
+});
+
+test("deferred events = in the galaxy roster but not drawn; non-roster accounts are not deferred", () => {
+  const events = [sampleEvent(1, "drawn", "against"), sampleEvent(2, "hidden", "neutral"), sampleEvent(3, "gone", "approve")];
+  const deferred = deferredIntroEvents(
+    events,
+    [{ xUserId: "drawn", handle: "userdrawn" }],
+    [{ x_user_id: "drawn" }, { handle: "user2" }]
+  );
+  assert.deepEqual(deferred.map((e) => e.xUserId), ["hidden"]);
 });

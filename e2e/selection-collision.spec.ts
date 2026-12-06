@@ -8,6 +8,7 @@
 import pg from "pg";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { skipNewStancesIntro } from "./helpers";
 import { cloudFitViewport } from "../src/utils/galaxyViewport";
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -81,6 +82,7 @@ test.beforeAll(async () => {
 });
 
 async function instrument(page: Page) {
+  await skipNewStancesIntro(page);
   await page.addInitScript(() => {
     const w = window as unknown as { __frame: Array<{ x: number; y: number; w: number; h: number }> };
     w.__frame = [];

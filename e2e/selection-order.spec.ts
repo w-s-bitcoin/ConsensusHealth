@@ -8,6 +8,7 @@
  */
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { skipNewStancesIntro } from "./helpers";
 
 type Item = { src: string; x: number; y: number; w: number; h: number };
 type Frame = { t: number; items: Item[]; cam: number[] };
@@ -17,6 +18,7 @@ test.beforeEach(() => {
 });
 
 async function instrument(page: Page) {
+  await skipNewStancesIntro(page);
   await page.addInitScript(() => {
     const w = window as unknown as { __items: Item[]; __cam: number[]; __rec: Frame[] | null };
     w.__items = [];

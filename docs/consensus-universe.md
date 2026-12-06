@@ -65,6 +65,12 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 - **Tombstone guard:** before any identity, stance or history write, the request is rejected with `409 identity_privacy_deleted` if any supplied or resolved handle / X user id matches `privacy_suppressions` (account deleted for privacy), or `409 identity_removed` if it matches `removed_community_users` (moderation removal). The transaction is rolled back; tombstones and removal rows are never modified by this path. An account owner's own sign-in / re-registration path is unchanged.
 - Final-locked questions still reject admin writes (`409 proposal_stances_frozen`), and non-privileged sessions get `403`.
 
+## "New since your last visit" intro
+
+- Public on every individual galaxy (BIPs and topics; never the overview). `GET /api/stances/new?proposal=<id>` returns the latest canonical `user_proposal_stance_history` event per account (`changed_by` user/admin) for that question only, newest first, capped at 9, for accounts still present in `community_users` with a stance on that question.
+- The browser keeps state per galaxy: last-seen marker `consensus_health_last_seen_stance_event_v3:<id>` (localStorage) and in-progress session `consensus_health_new_stances_playing_v3:<id>` (sessionStorage). The legacy global v2 marker is read only as BIP110's earlier seen history and is never applied to or written for another galaxy.
+- Only avatars drawn in the current roster animate; the marker advances to the newest animated event but never past activity that is in the roster yet hidden by a display filter, or that had not landed when the intro was interrupted (navigation, roster rebuild). Debug mode (`?debugNewStances=1`) never persists anything.
+
 ## Adding another proposal
 
 1. Add a seed entry in `server/src/proposalCatalog.ts` (`PROPOSAL_SEEDS`) with `adminOnly`, `themeKey`, copy, and display order. For a non-BIP topic set `bipNumber: null` and use a slug id.

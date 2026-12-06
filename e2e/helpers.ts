@@ -436,3 +436,22 @@ export async function fetchStanceHistoryItems(page: Page, proposal: string, hand
     { proposal, handle }
   );
 }
+
+/**
+ * Start as a returning visitor with nothing new in any galaxy, so the public
+ * "New since your last visit" intro (covered by new-stances-galaxies.spec.ts) does
+ * not run over canvas geometry measurements. Sets only per-galaxy last-seen markers
+ * before page scripts run; the app itself is unchanged.
+ */
+export async function skipNewStancesIntro(page: Page) {
+  await page.addInitScript(() => {
+    const far = JSON.stringify({ eventId: 2_000_000_000, createdAt: "2099-01-01T00:00:00.000Z" });
+    for (const id of ["bip110", "bip54", "bip448", "bip460", "quantum-freeze"]) {
+      try {
+        localStorage.setItem(`consensus_health_last_seen_stance_event_v3:${id}`, far);
+      } catch {
+        // storage unavailable: the intro may run; measurements then wait as before
+      }
+    }
+  });
+}

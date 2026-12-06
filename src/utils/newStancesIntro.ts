@@ -2,9 +2,34 @@ import type { NewStanceEvent } from "../api/newStances.js";
 import { NEW_STANCES_HEADING, NEW_STANCES_PUBLIC_ENABLED } from "../config/newStances.js";
 import { STANCE_COLORS } from "./stanceColors.js";
 
+/**
+ * Legacy GLOBAL keys from when the intro only covered BIP110 (the API defaulted to
+ * BIP110 when no proposal was sent). Read-only now: the legacy marker is honoured as
+ * BIP110's seen history and is never applied to, or written for, any other galaxy.
+ */
 export const LAST_SEEN_MARKER_KEY = "consensus_health_last_seen_stance_event_v2";
 export const PLAYING_SESSION_KEY = "consensus_health_new_stances_playing_v2";
+/** Galaxy whose seen history the legacy global marker represents. */
+export const LEGACY_MARKER_PROPOSAL_ID = "bip110";
+/** Per-galaxy keys: `<prefix>:<proposalId>`. */
+export const LAST_SEEN_MARKER_KEY_PREFIX = "consensus_health_last_seen_stance_event_v3";
+export const PLAYING_SESSION_KEY_PREFIX = "consensus_health_new_stances_playing_v3";
 export const INTRO_MAX_USERS = 9;
+
+function scopeId(proposalId: unknown): string {
+  const id = String(proposalId ?? "").trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) ? id : "";
+}
+
+export function lastSeenMarkerKey(proposalId: unknown): string | null {
+  const id = scopeId(proposalId);
+  return id ? `${LAST_SEEN_MARKER_KEY_PREFIX}:${id}` : null;
+}
+
+export function playingSessionKey(proposalId: unknown): string | null {
+  const id = scopeId(proposalId);
+  return id ? `${PLAYING_SESSION_KEY_PREFIX}:${id}` : null;
+}
 
 export type LastSeenMarker = {
   eventId: number;
@@ -88,9 +113,8 @@ export function resolveShowIntroDecision(opts: {
   return { show, publicEnabled, debug };
 }
 
-export function readLastSeenMarker(storage: Pick<Storage, "getItem">): LastSeenMarker | null {
+function parseMarker(raw: string | null): LastSeenMarker | null {
   try {
-    const raw = storage.getItem(LAST_SEEN_MARKER_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<LastSeenMarker>;
     const eventId = Number(parsed.eventId);
@@ -103,17 +127,46 @@ export function readLastSeenMarker(storage: Pick<Storage, "getItem">): LastSeenM
   }
 }
 
-export function writeLastSeenMarker(storage: Pick<Storage, "setItem">, marker: LastSeenMarker): void {
+function safeGet(storage: Pick<Storage, "getItem">, key: string): string | null {
   try {
-    storage.setItem(LAST_SEEN_MARKER_KEY, JSON.stringify(marker));
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This galaxy's last-seen marker. BIP110 falls back to the legacy global marker
+ * (its seen history from before per-galaxy markers); no other galaxy ever does.
+ */
+export function readLastSeenMarker(storage: Pick<Storage, "getItem">, proposalId: unknown): LastSeenMarker | null {
+  const key = lastSeenMarkerKey(proposalId);
+  if (!key) return null;
+  const scoped = parseMarker(safeGet(storage, key));
+  if (scoped) return scoped;
+  if (scopeId(proposalId) === LEGACY_MARKER_PROPOSAL_ID) return parseMarker(safeGet(storage, LAST_SEEN_MARKER_KEY));
+  return null;
+}
+
+export function writeLastSeenMarker(
+  storage: Pick<Storage, "setItem">,
+  proposalId: unknown,
+  marker: LastSeenMarker
+): void {
+  const key = lastSeenMarkerKey(proposalId);
+  if (!key) return;
+  try {
+    storage.setItem(key, JSON.stringify(marker));
   } catch {
     // ignore quota / privacy mode
   }
 }
 
-export function readPlayingSession(storage: Pick<Storage, "getItem">): PlayingSession | null {
+export function readPlayingSession(storage: Pick<Storage, "getItem">, proposalId: unknown): PlayingSession | null {
+  const key = playingSessionKey(proposalId);
+  if (!key) return null;
   try {
-    const raw = storage.getItem(PLAYING_SESSION_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PlayingSession>;
     const batchId = String(parsed.batchId ?? "").trim();
@@ -130,17 +183,25 @@ export function readPlayingSession(storage: Pick<Storage, "getItem">): PlayingSe
   }
 }
 
-export function writePlayingSession(storage: Pick<Storage, "setItem">, session: PlayingSession): void {
+export function writePlayingSession(
+  storage: Pick<Storage, "setItem">,
+  proposalId: unknown,
+  session: PlayingSession
+): void {
+  const key = playingSessionKey(proposalId);
+  if (!key) return;
   try {
-    storage.setItem(PLAYING_SESSION_KEY, JSON.stringify(session));
+    storage.setItem(key, JSON.stringify(session));
   } catch {
     // ignore
   }
 }
 
-export function clearPlayingSession(storage: Pick<Storage, "removeItem">): void {
+export function clearPlayingSession(storage: Pick<Storage, "removeItem">, proposalId: unknown): void {
+  const key = playingSessionKey(proposalId);
+  if (!key) return;
   try {
-    storage.removeItem(PLAYING_SESSION_KEY);
+    storage.removeItem(key);
   } catch {
     // ignore
   }
@@ -202,6 +263,57 @@ export function shouldDeferIntroForPlayingSession(
   opts: { publicEnabled: boolean; debug: DebugNewStancesParams }
 ): boolean {
   return Boolean(playing && opts.publicEnabled && !opts.debug.enabled);
+}
+
+function eventOrder(a: Pick<LastSeenMarker, "eventId" | "createdAt">, b: Pick<LastSeenMarker, "eventId" | "createdAt">): number {
+  const ta = Date.parse(a.createdAt);
+  const tb = Date.parse(b.createdAt);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+  return a.eventId - b.eventId;
+}
+
+/**
+ * Marker to persist after an intro.
+ *
+ * - `displayed`: events actually animated. The marker never passes beyond them.
+ * - `deferred`: fetched events for accounts that ARE in this galaxy's roster but
+ *   were not drawn (hidden by a display filter). They stay unseen: the marker
+ *   stops at the newest displayed event OLDER than the oldest deferred one (so a
+ *   later visit shows them; a few displayed ones may show again with them).
+ * Events for accounts not in the roster at all are neither (they can never be
+ * drawn), and the 9-cap overflow is never fetched — both are skipped as before.
+ */
+export function resolveIntroMarker(opts: {
+  displayed: Array<Pick<LastSeenMarker, "eventId" | "createdAt">>;
+  deferred?: Array<Pick<LastSeenMarker, "eventId" | "createdAt">>;
+}): LastSeenMarker | null {
+  const deferred = opts.deferred ?? [];
+  let candidates = [...opts.displayed];
+  if (deferred.length) {
+    const oldestDeferred = deferred.reduce((a, b) => (eventOrder(a, b) <= 0 ? a : b));
+    candidates = candidates.filter((e) => eventOrder(e, oldestDeferred) < 0);
+  }
+  if (!candidates.length) return null;
+  const newest = candidates.reduce((a, b) => (eventOrder(a, b) >= 0 ? a : b));
+  return { eventId: newest.eventId, createdAt: newest.createdAt };
+}
+
+/** Fetched events whose account is in the galaxy roster but was not drawn (filtered). */
+export function deferredIntroEvents<E extends Pick<NewStanceEvent, "xUserId" | "handle">>(
+  events: readonly E[],
+  drawn: ReadonlyArray<{ xUserId: string; handle?: string }>,
+  roster: ReadonlyArray<{ x_user_id?: unknown; handle?: unknown }>
+): E[] {
+  const drawnIds = new Set(drawn.map((d) => String(d.xUserId ?? "").trim()).filter(Boolean));
+  const drawnHandles = new Set(drawn.map((d) => normalizeHandle(d.handle)).filter(Boolean));
+  const rosterIds = new Set(roster.map((a) => String(a?.x_user_id ?? "").trim()).filter(Boolean));
+  const rosterHandles = new Set(roster.map((a) => normalizeHandle(a?.handle)).filter(Boolean));
+  return events.filter((e) => {
+    const id = String(e.xUserId ?? "").trim();
+    const h = normalizeHandle(e.handle);
+    if ((id && drawnIds.has(id)) || (h && drawnHandles.has(h))) return false;
+    return (id && rosterIds.has(id)) || (h !== "" && rosterHandles.has(h));
+  });
 }
 
 /** Marker advances only to events that were actually displayed in the intro. */
@@ -461,17 +573,32 @@ export function introStanceAura(stance: StanceKey): { border: string; glow: stri
   };
 }
 
-let introSessionLock = false;
+const introSessionLocks = new Map<string, symbol>();
 
-/** Prevents duplicate intro fetch/start within the same page load (React Strict Mode). */
-export function lockIntroSession(): boolean {
-  if (introSessionLock) return false;
-  introSessionLock = true;
+/**
+ * One intro fetch/start per galaxy per page load (also guards React Strict Mode).
+ * Independent per galaxy. Returns an owner token (or null when already locked);
+ * only that owner can release it, so a stale, aborted request can never release a
+ * newer request's lock for the same galaxy (A → B → A).
+ */
+export function lockIntroSession(proposalId: unknown): symbol | null {
+  const id = scopeId(proposalId);
+  if (!id || introSessionLocks.has(id)) return null;
+  const token = Symbol(id);
+  introSessionLocks.set(id, token);
+  return token;
+}
+
+/** Release after a failed/aborted fetch or an interrupted intro; no-op for a stale owner. */
+export function releaseIntroSessionLock(proposalId: unknown, token: symbol | null | undefined): boolean {
+  const id = scopeId(proposalId);
+  if (!id || !token || introSessionLocks.get(id) !== token) return false;
+  introSessionLocks.delete(id);
   return true;
 }
 
 export function resetIntroSessionLockForTests(): void {
-  introSessionLock = false;
+  introSessionLocks.clear();
 }
 
 export type IntroPhase = "idle" | "fade-in" | "hold" | "flying" | "done";

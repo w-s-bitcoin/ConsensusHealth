@@ -1,7 +1,6 @@
 import {
   INTRO_FLIGHT_DURATION_MS,
   INTRO_FLIGHT_STAGGER_MS,
-  INTRO_FLIGHT_PERF_SAMPLE_MS,
   INTRO_TIMING,
   buildFlightKeyframes,
   easeIntroFlight,
@@ -150,18 +149,23 @@ export function startWaapiFlightAnimation(opts: {
   if (!animation || animation.playState === "finished") return null;
 
   let finished = false;
-  const finish = () => {
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  // A flight reports a landing only when it actually completes (or its fallback
+  // timer fires). A CANCELLED flight (intro interrupted/cleaned up) never lands:
+  // its late, asynchronous cancel event must not touch a newer intro.
+  const settle = (landed: boolean) => {
     if (finished) return;
     finished = true;
+    if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
     element.style.willChange = "";
     element.remove();
-    onFinished(item.xUserId);
+    if (landed) onFinished(item.xUserId);
   };
 
-  animation.addEventListener("finish", finish, { once: true });
-  animation.addEventListener("cancel", finish, { once: true });
+  animation.addEventListener("finish", () => settle(true), { once: true });
+  animation.addEventListener("cancel", () => settle(false), { once: true });
 
-  const fallbackTimer = setTimeout(finish, duration + delay + 120);
+  fallbackTimer = setTimeout(() => settle(true), duration + delay + 120);
 
   return {
     element,

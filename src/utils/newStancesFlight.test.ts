@@ -8,6 +8,8 @@ import {
   flightStaggerMs,
   parseDebugNewStancesMotionParams,
   sampleFlightTransformAt,
+  cancelWaapiFlight,
+  startWaapiFlightAnimation,
 } from "./newStancesFlight.js";
 import {
   INTRO_FLIGHT_DURATION_MS,
@@ -85,4 +87,67 @@ test("IntroFlightMotionProfiler detects low FPS samples", () => {
   const fps = profiler.getSampledFps(250);
   assert.ok(fps >= 20 && fps <= 30);
   assert.equal(profiler.shouldSimplifyEffects(250), fps < INTRO_FLIGHT_PERF_MIN_FPS);
+});
+
+
+function fakeFlightElement() {
+  const handlers: Record<string, Array<() => void>> = {};
+  const animation = {
+    playState: "running",
+    addEventListener: (type: string, fn: () => void) => {
+      (handlers[type] ||= []).push(fn);
+    },
+    cancel: () => {
+      // Real WAAPI dispatches "cancel" asynchronously after cancel().
+      queueMicrotask(() => (handlers.cancel || []).forEach((fn) => fn()));
+    },
+  };
+  let removed = 0;
+  const element = {
+    style: {} as Record<string, string>,
+    animate: () => animation,
+    remove: () => {
+      removed += 1;
+    },
+  };
+  return { element: element as unknown as HTMLElement, fire: (t: string) => (handlers[t] || []).forEach((fn) => fn()), removed: () => removed };
+}
+
+test("a cancelled flight never reports a landing (stale cancel cannot touch a newer intro)", async () => {
+  const landed: string[] = [];
+  const f = fakeFlightElement();
+  const handle = startWaapiFlightAnimation({
+    element: f.element,
+    item: sampleItem,
+    view: sampleView,
+    reducedMotion: false,
+    itemIndex: 0,
+    onFinished: (id) => landed.push(id),
+  });
+  assert.ok(handle);
+  cancelWaapiFlight([handle!]);
+  await new Promise((r) => setTimeout(r, 0)); // async cancel event delivered
+  assert.deepEqual(landed, []);
+  assert.ok(f.removed() >= 1);
+  // A late "finish" after cancellation is ignored too (settled once).
+  f.fire("finish");
+  assert.deepEqual(landed, []);
+});
+
+test("a completed flight lands exactly once and its fallback timer cannot land it again", async () => {
+  const landed: string[] = [];
+  const f = fakeFlightElement();
+  const handle = startWaapiFlightAnimation({
+    element: f.element,
+    item: sampleItem,
+    view: sampleView,
+    reducedMotion: true,
+    itemIndex: 0,
+    onFinished: (id) => landed.push(id),
+  });
+  assert.ok(handle);
+  f.fire("finish");
+  f.fire("finish");
+  await new Promise((r) => setTimeout(r, INTRO_TIMING.reducedCrossfadeMs + 200));
+  assert.deepEqual(landed, ["u1"]);
 });

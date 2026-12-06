@@ -200,6 +200,9 @@ import {
   introCountdownDotOpacity,
   introStanceAura,
   lockIntroSession,
+  releaseIntroSessionLock,
+  resolveIntroMarker,
+  deferredIntroEvents,
   clearPlayingSession,
   computeFlightScreenPos,
   computeStagingLayouts,
@@ -212,7 +215,6 @@ import {
   matchEventsToIntroItems,
   normalizeIntroEvents,
   parseDebugNewStancesParams,
-  pickNewestMarker,
   prefersReducedMotion,
   readLastSeenMarker,
   readPlayingSession,
@@ -1206,7 +1208,26 @@ export default function App() {
     waapiHandles: [],
     headingOpacityCached: -1,
     panelExiting: false,
+    /** Galaxy this intro belongs to; its marker/session are written only for it. */
+    proposalId: "",
+    /** Fetched events for roster accounts hidden by display filters (stay unseen). */
+    deferredEvents: [],
+    /** Owner token of this galaxy's intro lock. */
+    lockToken: null,
+    /** Bound at start: public (non-debug) intros persist markers; debug never does. */
+    persistMarker: false,
+    /** Bound at start: this intro wrote (and so may clear) its galaxy's playing session. */
+    ownsPlayingSession: false,
   });
+  /** Galaxy whose accounts are loaded, and whose nodes are currently laid out. */
+  const accountsProposalRef = useRef("");
+  const nodesProposalRef = useRef("");
+  const activeProposalIdRef = useRef("");
+  const showOverviewRef = useRef(false);
+  /** Current question's full roster (before display filters). */
+  const accountsRef = useRef([]);
+  /** In-flight new-stances fetch for a galaxy (aborted on navigation). */
+  const introFetchRef = useRef({ proposalId: "", controller: null, lockToken: null });
   const meRef = useRef(null);
   const [newStancesUi, setNewStancesUi] = useState({
     headingOpacity: 0,
@@ -1545,6 +1566,9 @@ export default function App() {
   // Long-lived canvas/hover closures read the active proposal's presentation through this ref.
   const activeProposalRef = useRef(activeProposal);
   activeProposalRef.current = activeProposal;
+  activeProposalIdRef.current = activeProposalId;
+  showOverviewRef.current = showOverview;
+  accountsRef.current = accounts;
   const meStanceToolbar = toolbarStanceMeta(meStance, activeProposal);
   const canChooseOwnStance =
     !showOverview &&
@@ -3035,6 +3059,7 @@ export default function App() {
         loginReturnAppliedRef.current = null;
         if (restored) {
           if (dead) return;
+          accountsProposalRef.current = proposalId;
           setAccounts(restored.accounts.filter((r) => (r?.handle ?? "").toString().trim().length > 0));
           if (restored.selectedHandle) setSelectedHandle(restored.selectedHandle);
           return;
@@ -3045,6 +3070,7 @@ export default function App() {
         if (dead || controller.signal.aborted) return;
         const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
         perfSetMs("lastApiMs", performance.now() - apiStarted);
+        accountsProposalRef.current = proposalId;
         setAccounts(accountsFiltered);
         setLabels({});
       } catch (e) {
@@ -4202,6 +4228,24 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labels]);
 
+  // Leaving a galaxy (another question or the overview) cancels its pending fetch
+  // and interrupts its running intro without marking anything seen.
+  useEffect(() => {
+    const pending = introFetchRef.current;
+    if (pending.controller && (showOverview || pending.proposalId !== activeProposalId)) {
+      pending.controller.abort();
+      // Free that galaxy now so a quick return can fetch again; the stale request's
+      // own later release is a no-op (token no longer current).
+      releaseIntroSessionLock(pending.proposalId, pending.lockToken);
+      introFetchRef.current = { proposalId: "", controller: null, lockToken: null };
+    }
+    const intro = newStancesIntroRef.current;
+    if (intro.active && (showOverview || intro.proposalId !== activeProposalId)) {
+      interruptNewStancesIntro();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- interruptNewStancesIntro declared later
+  }, [activeProposalId, showOverview]);
+
   useEffect(() => {
     if (loading || err || layoutSettlingRef.current) return;
     if (stanceListsViewEnabled || !nodesRef.current?.length) return;
@@ -4720,7 +4764,7 @@ export default function App() {
     if (!diff.changedCount) return false;
 
     if (newStancesIntroRef.current?.active) {
-      finishNewStancesIntro();
+      interruptNewStancesIntro();
     }
 
     interruptFilterTransition();
@@ -4878,6 +4922,10 @@ export default function App() {
    * never reach this.
    */
   function onNodeRosterRebuilt() {
+    // A running intro targets the previous layout's positions: interrupt it (landed
+    // avatars stay seen, the rest stay unseen and can animate on the new layout).
+    if (newStancesIntroRef.current.active) interruptNewStancesIntro();
+    nodesProposalRef.current = accountsProposalRef.current;
     frozenFitRef.current = null;
     badgeHitsRef.current = [];
     invalidatePanLayer();
@@ -5102,9 +5150,10 @@ export default function App() {
     intro.motionProfiler = null;
   }
 
-  function onFlightAvatarLanded(xUserId) {
+  /** `batchId` = the intro the flight belonged to; stale batches never land in a newer intro. */
+  function onFlightAvatarLanded(xUserId, batchId) {
     const intro = newStancesIntroRef.current;
-    if (!intro.active) return;
+    if (!intro.active || batchId !== intro.batchId) return;
     const item = intro.items.find((it) => it.xUserId === xUserId);
     if (!item || item.landed) return;
     item.landed = true;
@@ -5125,6 +5174,7 @@ export default function App() {
 
     intro.waapiHandles = [];
     layer.replaceChildren();
+    const flightBatchId = intro.batchId;
 
     const baseNoSlash = getBase().replace(/\/$/, "");
     const missingSrc = canonicalAvatarSrc(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
@@ -5154,7 +5204,7 @@ export default function App() {
         view: viewIntro,
         reducedMotion: intro.reducedMotion,
         itemIndex,
-        onFinished: onFlightAvatarLanded,
+        onFinished: (landedId) => onFlightAvatarLanded(landedId, flightBatchId),
       });
       if (handle) intro.waapiHandles.push(handle);
     });
@@ -5214,6 +5264,25 @@ export default function App() {
     }
   }
 
+  /**
+   * Interrupted intro (left its galaxy, or its roster/layout was rebuilt): clean up
+   * overlays/frozen state. Only avatars that fully LANDED count as seen; unlanded and
+   * filter-hidden events stay unseen (the marker never passes them), and the lock is
+   * released so the galaxy can animate the rest when it is next ready.
+   */
+  function interruptNewStancesIntro() {
+    const intro = newStancesIntroRef.current;
+    if (!intro.active) return;
+    const introProposalId = intro.proposalId;
+    const lockToken = intro.lockToken;
+    const landed = intro.items.filter((it) => it.landed);
+    const unlanded = intro.items.filter((it) => !it.landed);
+    intro.markerEvents = markerEventsFromIntroItems(landed);
+    intro.deferredEvents = [...(intro.deferredEvents || []), ...markerEventsFromIntroItems(unlanded)];
+    finishNewStancesIntro();
+    releaseIntroSessionLock(introProposalId, lockToken);
+  }
+
   function finishNewStancesIntro() {
     const intro = newStancesIntroRef.current;
     if (!intro.active) return;
@@ -5232,6 +5301,11 @@ export default function App() {
       panelEl.style.display = "none";
     }
     const markerEvents = intro.markerEvents;
+    const deferredEvents = intro.deferredEvents || [];
+    const introProposalId = intro.proposalId;
+    intro.deferredEvents = [];
+    intro.proposalId = "";
+    intro.lockToken = null;
     intro.items = [];
     intro.hiddenIds = new Set();
     intro.hiddenHandles = new Set();
@@ -5240,15 +5314,15 @@ export default function App() {
     intro.markerEvents = [];
     intro.phase = "done";
 
-    const debug = parseDebugNewStancesParams(typeof window !== "undefined" ? window.location.search : "");
-    const decision = resolveShowIntroDecision({
-      publicEnabled: NEW_STANCES_PUBLIC_ENABLED,
-      debug,
-    });
-    clearPlayingSession(sessionStorage);
-    if (shouldPersistMarker(decision) && markerEvents.length) {
-      const marker = pickNewestMarker(markerEvents);
-      if (marker) writeLastSeenMarker(localStorage, marker);
+    // Decided when this intro started — never from the current URL (debug →
+    // normal navigation must not make a debug intro persist anything).
+    const persistMarker = intro.persistMarker;
+    if (intro.ownsPlayingSession) clearPlayingSession(sessionStorage, introProposalId);
+    intro.persistMarker = false;
+    intro.ownsPlayingSession = false;
+    if (persistMarker && markerEvents.length && introProposalId) {
+      const marker = resolveIntroMarker({ displayed: markerEvents, deferred: deferredEvents });
+      if (marker) writeLastSeenMarker(localStorage, introProposalId, marker);
     }
     setNewStancesUi((prev) => ({
       headingOpacity: 0,
@@ -5287,7 +5361,7 @@ export default function App() {
       if (intro.motionProfiler) intro.motionProfiler.tick(now);
       for (const item of intro.items) {
         if (!item.landed && now >= item.flightEnd) {
-          onFlightAvatarLanded(item.xUserId);
+          onFlightAvatarLanded(item.xUserId, intro.batchId);
         }
       }
       if (!intro.flightDomActive) {
@@ -5331,14 +5405,20 @@ export default function App() {
     });
     if (!decision.show) return;
 
-    const playing = readPlayingSession(sessionStorage);
+    // Only the galaxy on screen, once its own accounts are laid out (never the
+    // overview, and never another galaxy's still-visible nodes).
+    const proposalId = activeProposalIdRef.current;
+    if (!proposalId || showOverviewRef.current || nodesProposalRef.current !== proposalId) return;
+
+    const playing = readPlayingSession(sessionStorage, proposalId);
     if (shouldDeferIntroForPlayingSession(playing, decision)) {
       return;
     }
-    if (!lockIntroSession()) return;
+    const lockToken = lockIntroSession(proposalId);
+    if (!lockToken) return;
 
     const marker =
-      decision.publicEnabled && !decision.debug.enabled ? readLastSeenMarker(localStorage) : null;
+      decision.publicEnabled && !decision.debug.enabled ? readLastSeenMarker(localStorage, proposalId) : null;
     const afterEventId = resolveFetchAfterEventId({
       publicEnabled: decision.publicEnabled,
       debug: decision.debug,
@@ -5346,17 +5426,38 @@ export default function App() {
     });
     const limit = decision.debug.enabled ? debug.limit : 9;
 
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    introFetchRef.current = { proposalId, controller, lockToken };
+    const stillCurrent = () =>
+      activeProposalIdRef.current === proposalId &&
+      nodesProposalRef.current === proposalId &&
+      !showOverviewRef.current &&
+      !(controller && controller.signal.aborted);
+
     let events = [];
     try {
-      events = await fetchNewStanceEvents({ afterEventId, limit });
+      events = await fetchNewStanceEvents({ proposal: proposalId, afterEventId, limit, signal: controller?.signal });
     } catch {
+      // Failed or aborted: nothing was shown, so allow a later legitimate retry.
+      releaseIntroSessionLock(proposalId, lockToken);
+      return;
+    } finally {
+      if (introFetchRef.current.controller === controller) {
+        introFetchRef.current = { proposalId: "", controller: null, lockToken: null };
+      }
+    }
+    if (!stillCurrent() || newStancesIntroRef.current.active) {
+      releaseIntroSessionLock(proposalId, lockToken);
       return;
     }
     events = normalizeIntroEvents(events, limit);
     if (!events.length) return;
 
     const nodes = nodesRef.current;
-    if (!nodes?.length) return;
+    if (!nodes?.length) {
+      releaseIntroSessionLock(proposalId, lockToken);
+      return;
+    }
 
     const base = getBase();
     const baseNoSlash = base.replace(/\/$/, "");
@@ -5370,7 +5471,13 @@ export default function App() {
       }
       return nodeUrl ? canonicalAvatarSrc(nodeUrl) : missingSrc;
     });
-    if (!items.length) return;
+    // In this galaxy's roster but hidden by a display filter: not drawn, not seen.
+    const deferredEvents = deferredIntroEvents(events, items, accountsRef.current || []);
+    if (!items.length) {
+      // Nothing drawable now; if only filters hid them, allow a later retry.
+      if (deferredEvents.length) releaseIntroSessionLock(proposalId, lockToken);
+      return;
+    }
 
     for (const it of items) {
       it.avatarUrl = resolveIntroAvatarUrl(it);
@@ -5442,16 +5549,24 @@ export default function App() {
     intro.reducedMotion = reducedMotion;
     intro.batchId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
     intro.markerEvents = markerEventsFromIntroItems(scheduled);
+    intro.deferredEvents = deferredEvents;
+    intro.proposalId = proposalId;
+    intro.lockToken = lockToken;
+    intro.persistMarker = shouldPersistMarker(decision);
+    intro.ownsPlayingSession = false;
     intro.phase = "fade-in";
 
     if (decision.publicEnabled && !decision.debug.enabled) {
-      writePlayingSession(sessionStorage, {
+      intro.ownsPlayingSession = true;
+      writePlayingSession(sessionStorage, proposalId, {
         batchId: intro.batchId,
         eventIds: scheduled.map((it) => it.eventId),
         startedAt: new Date().toISOString(),
       });
     }
 
+    // Discard a release still queued by an earlier (finished or interrupted) intro.
+    introBandLiftReleasePendingRef.current = false;
     setNewStancesUi({
       headingOpacity: 0,
       debug: debug.enabled,
@@ -6373,6 +6488,9 @@ export default function App() {
     if (introBandLiftReleasePendingRef.current) {
       introBandLiftReleasePendingRef.current = false;
       requestAnimationFrame(() => {
+        // A newer intro may have started since the previous one finished; never
+        // clear its heading/labels with the old intro's release.
+        if (newStancesIntroRef.current.active) return;
         setNewStancesUi((prev) => (prev.bandActive ? { ...prev, bandActive: false } : prev));
       });
     }
