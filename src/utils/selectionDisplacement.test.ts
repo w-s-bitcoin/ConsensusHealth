@@ -4,7 +4,9 @@ import {
   computeSelectionDisplacement,
   findRenderedOverlaps,
   orderRelation,
-  selectionOrbitRadius,
+  avatarCornerRadius,
+  selectionHaloGap,
+  selectionHaloParams,
   squareSeparationDeficit,
   squaresOverlap,
   type DisplaceableNode,
@@ -297,82 +299,190 @@ test("pairs already tighter than neighborGap at base are left exactly where they
 
 
 // ---------------------------------------------------------------------------
-// Round breathing space ("orbit") around the selected avatar.
+// Rounded opening ("halo") around the selected avatar: uniform visible gap from a
+// rounded-square outline to every neighbour's nearest edge (rule C).
 
 const finalPos = (n: N, out: ReturnType<typeof computeSelectionDisplacement<N>>) => {
   const d = out.find((o) => o.node === n);
   return [n.x + (d?.dx ?? 0), n.y + (d?.dy ?? 0)] as const;
 };
 
-test("orbit radius matches the original selection orbit geometry", () => {
-  // (sqrt2 * selHalf + 0.6) * mul + sqrt2 * nodeHalf + 0.6 + gap
-  assert.equal(
-    selectionOrbitRadius(35, 10, 8, 1.12),
-    (Math.SQRT2 * 35 + 0.6) * 1.12 + Math.SQRT2 * 10 + 0.6 + 8
-  );
-  assert.ok(selectionOrbitRadius(35, 10, 8, 1.12) > 35 + 10 + 8, "rounder and roomier than square clearance");
+/** Dense heavy-tailed cloud like production: many tiny portraits, a few large ones. */
+function heavyCloud(seed: number, count = 320, density = 0.66): N[] {
+  const rnd = mulberry32(seed);
+  const nodes: N[] = [];
+  let area = 0;
+  const sides = Array.from({ length: count }, () => 5 + 60 * rnd() ** 4).sort((a, b) => b - a);
+  for (const side of sides) {
+    for (let k = 0; k < 6000; k++) {
+      const R = Math.sqrt(area / density / Math.PI) * (0.25 + rnd() * 0.85) + side * 0.6 + k * 0.02;
+      const a = rnd() * Math.PI * 2;
+      const n = { handle: `h${nodes.length}`, x: Math.cos(a) * R, y: Math.sin(a) * R, side };
+      if (nodes.every((m) => Math.max(Math.abs(n.x - m.x), Math.abs(n.y - m.y)) >= (n.side + m.side) / 2 + 1.5)) {
+        nodes.push(n);
+        area += side * side;
+        break;
+      }
+    }
+  }
+  return nodes;
+}
+
+/** Visible gap from the selected avatar's real outline (canvas corner radius) to a neighbour's edge. */
+function visibleGap(sel: N, side: number, x: number, y: number, h: number) {
+  const r = avatarCornerRadius(side);
+  const core = side / 2 - r;
+  return Math.hypot(Math.max(Math.abs(x - sel.x) - core - h, 0), Math.max(Math.abs(y - sel.y) - core - h, 0)) - r;
+}
+
+/** Share of occupied 15° sectors whose nearest visible gap is within 8 px of the tightest. */
+function evenness(nodes: N[], sel: N, side: number, out: ReturnType<typeof computeSelectionDisplacement<N>>) {
+  const S = 24;
+  const gaps = (pos: (n: N) => readonly [number, number]) => {
+    const g = new Array(S).fill(Infinity);
+    for (const n of nodes) {
+      if (n === sel) continue;
+      const [x, y] = pos(n);
+      const v = visibleGap(sel, side, x, y, n.side / 2);
+      const a0 = Math.atan2(y - sel.y, x - sel.x);
+      const half = Math.atan2(n.side / 2, Math.max(1, Math.hypot(x - sel.x, y - sel.y)));
+      for (let k = 0; k < S; k++) {
+        const a = -Math.PI + (k + 0.5) * ((2 * Math.PI) / S);
+        let da = Math.abs(a - a0);
+        if (da > Math.PI) da = 2 * Math.PI - da;
+        if (da <= half + Math.PI / S) g[k] = Math.min(g[k], v);
+      }
+    }
+    return g;
+  };
+  const base = gaps((n) => [n.x, n.y] as const);
+  const after = gaps((n) => finalPos(n, out));
+  const served = after.filter((_, k) => base[k]! < 30);
+  if (served.length < 6) return null;
+  const min = Math.min(...served);
+  return served.filter((v) => v <= min + 8).length / served.length;
+}
+
+test("halo params follow the avatar's own rounded outline (rule C)", () => {
+  const p70 = selectionHaloParams(70);
+  assert.equal(p70.half, 35);
+  assert.ok(Math.abs(p70.cornerRadius - 30.8) < 1e-9);
+  assert.ok(Math.abs(p70.gap - 22) < 1e-9);
+  assert.ok(Math.abs(selectionHaloParams(110).cornerRadius - 30.8) < 1e-9);
+  assert.ok(Math.abs(selectionHaloParams(110).gap - 34) < 1e-9);
+  // Small selections: corner radius scales with the avatar and never exceeds its half.
+  const small = selectionHaloParams(20);
+  assert.ok(small.cornerRadius <= small.half);
+  assert.equal(small.cornerRadius, 2.2 * avatarCornerRadius(20));
 });
 
-test("every neighbour clears the round orbit, for any selected avatar, with no overlaps", () => {
+test("every neighbour clears the halo by its gap, any size, any selection; no overlaps; selected fixed", () => {
   for (const seed of [3, 11, 29, 47]) {
     const nodes = scene(seed, 70, 360);
     for (const sel of nodes.slice(0, 12)) {
       const out = computeSelectionDisplacement(nodes, sel, OPTS);
-      const selHalf = Math.max(sel.side, OPTS.selectedSide) / 2;
+      const side = Math.max(sel.side, OPTS.selectedSide);
+      const { gap } = selectionHaloParams(side);
       for (const n of nodes) {
         if (n === sel) continue;
         const [x, y] = finalPos(n, out);
-        const r = selectionOrbitRadius(selHalf, n.side / 2, OPTS.selectedGap, OPTS.orbitMultiplier);
-        assert.ok(Math.hypot(x - sel.x, y - sel.y) >= r - 1e-6, `seed ${seed} ${sel.handle}->${n.handle} inside orbit`);
+        assert.ok(selectionHaloGap(sel.x, sel.y, side, x, y, n.side / 2) >= gap - 1e-6, `seed ${seed} ${sel.handle}->${n.handle}`);
       }
       assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
-      // The selected avatar never moves.
       assert.equal(out.some((d) => d.node === sel), false);
     }
   }
 });
 
-test("round orbit: equal room in every direction; side-on neighbours gain the most vs square clearance", () => {
-  const sel: N = { handle: "s", x: 0, y: 0, side: 20 };
-  const orbit = selectionOrbitRadius(35, 10, 8, 1.12);
-  const dirs: Array<[string, number, number]> = [
-    ["above", 0, -36],
-    ["side", 36, 0],
-    ["diagonal", 36, 36],
-  ];
-  for (const [name, x, y] of dirs) {
-    const n: N = { handle: name, x, y, side: 20 };
-    const square = computeSelectionDisplacement([sel, n], sel, { selectedSide: 70, selectedGap: 8, neighborGap: 2 });
-    const round = computeSelectionDisplacement([sel, n], sel, OPTS);
-    const dSquare = Math.hypot(...finalPos(n, square));
-    const dRound = Math.hypot(...finalPos(n, round));
-    assert.ok(Math.abs(dRound - orbit) < 1e-6, `${name}: lands exactly on the orbit (${dRound.toFixed(2)})`);
-    if (name !== "diagonal") assert.ok(dRound > dSquare + 20, `${name}: round ${dRound.toFixed(1)} vs square ${dSquare.toFixed(1)}`);
-    else assert.ok(dRound >= dSquare, `${name}: never less room than square clearance`);
+test("size-fair rim: tiny and large neighbours stop at the same edge gap (sides); diagonals at least that", () => {
+  const sel: N = { handle: "s", x: 0, y: 0, side: 10 };
+  const { gap } = selectionHaloParams(70);
+  for (const [name, x, y, side] of [
+    ["tiny-side", 30, 0, 8],
+    ["large-side", 50, 0, 50],
+    ["tiny-above", 0, -30, 8],
+    ["large-above", 0, -50, 50],
+    ["tiny-diagonal", 30, 30, 8],
+    ["large-diagonal", 45, 45, 50],
+  ] as const) {
+    const n: N = { handle: name, x, y, side };
+    const out = computeSelectionDisplacement([sel, n], sel, OPTS);
+    const [fx, fy] = finalPos(n, out);
+    const g = selectionHaloGap(0, 0, 70, fx, fy, side / 2);
+    // On the diagonal the sweep's existing square clearance can bind first.
+    if (name.endsWith("diagonal")) assert.ok(g >= gap - 1e-6, `${name}: ${g}`);
+    else assert.ok(Math.abs(g - gap) < 1e-5, `${name}: ${g}`);
   }
 });
 
-test("orbit: dense clusters keep neighbour order, stay local and restore exactly", () => {
+test("dense heavy-tailed clouds: an even rounded opening at every selection size", () => {
+  const cases: Array<[string, (n: N) => boolean, number]> = [
+    ["tiny grown to 70", (n) => n.side < 12, 70],
+    ["large grown to 88", (n) => n.side > 34 && n.side < 88 / 1.25 + 1, 88],
+    ["large grown to 110", (n) => n.side > 34 && n.side < 110 / 1.25 + 1, 110],
+  ];
+  for (const [label, pick, selectedSide] of cases) {
+    const shares: number[] = [];
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const nodes = heavyCloud(seed);
+      const sels = nodes.filter(pick).sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y)).slice(0, 3);
+      for (const sel of sels) {
+        const opts = { ...OPTS, selectedSide };
+        const out = computeSelectionDisplacement(nodes, sel, opts);
+        assert.equal(findRenderedOverlaps(nodes, sel, selectedSide, out).length, 0, `${label} seed ${seed}`);
+        const e = evenness(nodes, sel, selectedSide, out);
+        if (e !== null) shares.push(e);
+      }
+    }
+    const mean = shares.reduce((a, b) => a + b, 0) / shares.length;
+    assert.ok(shares.length >= 12, `${label}: enough measured selections`);
+    assert.ok(mean >= 0.7, `${label}: ${(mean * 100).toFixed(0)}% of occupied sectors within 8px of the tightest gap`);
+  }
+});
+
+test("halo: dense clusters keep neighbour order, stay overlap-free and restore exactly (tiny and large)", () => {
   for (const seed of [5, 17, 41]) {
     const nodes = denseCluster(seed);
     const base = snapshot(nodes);
     for (const sel of nodes) {
-      const out = computeSelectionDisplacement(nodes, sel, OPTS);
-      assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
-      const pos = new Map(nodes.map((n) => [n, finalPos(n, out)]));
-      for (const a of nodes) {
-        for (const b of nodes) {
-          if (a === b || a === sel || b === sel) continue;
-          const rel = orderRelation(a, b);
-          if (!rel || rel.sign === 0) continue;
-          const [ax, ay] = pos.get(a)!;
-          const [bx, by] = pos.get(b)!;
-          const cur = rel.axis === "y" ? by - ay : bx - ax;
-          assert.ok(Math.sign(cur) === rel.sign || Math.abs(cur) < 1e-6, `seed ${seed}: ${a.handle}/${b.handle} order flipped`);
+      for (const selectedSide of [70, Math.max(70, sel.side * 1.25)]) {
+        const out = computeSelectionDisplacement(nodes, sel, { ...OPTS, selectedSide });
+        assert.equal(findRenderedOverlaps(nodes, sel, selectedSide, out).length, 0);
+        const pos = new Map(nodes.map((n) => [n, finalPos(n, out)]));
+        for (const a of nodes) {
+          for (const b of nodes) {
+            if (a === b || a === sel || b === sel) continue;
+            const rel = orderRelation(a, b);
+            if (!rel || rel.sign === 0) continue;
+            const [ax, ay] = pos.get(a)!;
+            const [bx, by] = pos.get(b)!;
+            const cur = rel.axis === "y" ? by - ay : bx - ax;
+            assert.ok(Math.sign(cur) === rel.sign || Math.abs(cur) < 1e-6, `seed ${seed}: ${a.handle}/${b.handle} order flipped`);
+          }
         }
+        assert.deepEqual(snapshot(nodes), base);
       }
-      // Pure: base positions are never mutated, so deselect restores exactly.
-      assert.deepEqual(snapshot(nodes), base);
     }
   }
+});
+
+test("near-centre and coincident small neighbours of a large selection still clear the halo", () => {
+  for (const selectedSide of [70, 110, 160]) {
+    const { gap } = selectionHaloParams(selectedSide);
+    for (const [x, y] of [[0, 0], [0.5, 0.5], [1, -1], [-2, 2], [3, 0], [0, -3]] as const) {
+      const sel: N = { handle: "s", x: 0, y: 0, side: 60 };
+      const n: N = { handle: `n${x},${y}`, x, y, side: 10 };
+      const out = computeSelectionDisplacement([sel, n], sel, { ...OPTS, selectedSide });
+      const [fx, fy] = finalPos(n, out);
+      assert.ok(selectionHaloGap(0, 0, selectedSide, fx, fy, 5) >= gap - 1e-6, `side ${selectedSide} at ${x},${y}`);
+    }
+  }
+});
+
+test("orbitMultiplier off keeps square-only clearance", () => {
+  const sel: N = { handle: "s", x: 0, y: 0, side: 10 };
+  const n: N = { handle: "n", x: 0, y: -30, side: 10 };
+  const out = computeSelectionDisplacement([sel, n], sel, { selectedSide: 70, selectedGap: 8, neighborGap: 2 });
+  const [, fy] = finalPos(n, out);
+  assert.ok(Math.abs(-fy - (35 + 5 + 8)) < 1e-6);
 });

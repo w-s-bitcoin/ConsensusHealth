@@ -64,7 +64,7 @@ test("mobile header stacks brand, galaxy title, and search without absolute over
   assert.match(cssSrc, /\.galaxyHeaderNav__description\s*\{[\s\S]*display:\s*block/);
 });
 
-test("header BIP nav is a centered dropdown without prev/next controls", () => {
+test("header BIP nav is a centered dropdown; previous/next galaxies only on narrow screens", () => {
   const headerSrc = fs.readFileSync(path.join(here, "GalaxyHeaderNav.jsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(here, "..", "index.css"), "utf8");
   assert.match(headerSrc, /role="listbox"/);
@@ -92,7 +92,18 @@ test("header BIP nav is a centered dropdown without prev/next controls", () => {
   assert.match(headerSrc, /Do not intercept Tab/);
   assert.doesNotMatch(headerSrc, /galaxyHeaderNav__side/);
   assert.doesNotMatch(headerSrc, /getAdjacent/);
-  assert.doesNotMatch(headerSrc, /\bPrev\b|\bNext\b/);
+  // Owner-requested narrow-screen navigation, admin mobile preview only for now:
+  // one previous and one next galaxy beside the title, hidden (not just
+  // invisible) on wide screens and absent for public visitors.
+  assert.match(headerSrc, /galaxyHeaderNav__neighbor--prev/);
+  assert.match(headerSrc, /galaxyHeaderNav__neighbor--next/);
+  assert.match(headerSrc, /aria-label=\{`Previous galaxy: \$\{prevGalaxy\.title\}`\}/);
+  assert.match(headerSrc, /const prevGalaxy =\s*mobilePreview &&/);
+  assert.match(cssSrc, /\.galaxyHeaderNav__neighbor\s*\{\s*display:\s*none;/);
+  assert.match(
+    cssSrc,
+    /@media \(max-width: 719px\)[\s\S]*?\.appHeader\[data-mobile-preview\] \.galaxyHeaderNav__neighbor\s*\{\s*display:\s*inline-flex;/
+  );
   assert.doesNotMatch(headerSrc, /e\.key === "Tab"[\s\S]{0,80}preventDefault/);
   assert.doesNotMatch(headerSrc, /position:\s*absolute/);
 });
@@ -120,7 +131,10 @@ test("distant galaxies are interactive travel shortcuts with capped neighbors", 
   assert.match(cssSrc, /\.distantGalaxy:hover/);
   assert.match(cssSrc, /scale\(calc\(var\(--galaxy-scale, 1\) \* 1\.08\)\)/);
   assert.match(cssSrc, /--gx-par-fx/);
-  assert.match(appSrc, /showDistantGalaxies=\{!equalAvatarSizeEnabled\}/);
+  // Hidden in equal-size mode, and in the admin stacked mobile preview (header
+  // neighbours replace them there).
+  assert.match(appSrc, /showDistantGalaxies=\{!equalAvatarSizeEnabled && !stackedLayout\}/);
+  assert.match(appSrc, /const stackedLayout = mobilePreview && shouldStackStances\(w\);/);
   assert.doesNotMatch(appSrc, /showDistantGalaxies=\{defaultAccountFilterActive\}/);
   assert.match(appSrc, /equalAvatarSizeEnabled/);
   assert.match(appSrc, /onOverview=\{goToOverview\}/);

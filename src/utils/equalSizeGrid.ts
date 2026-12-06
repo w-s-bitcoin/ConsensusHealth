@@ -23,6 +23,9 @@ export type EqualSizeGridNode = {
 
 export type EqualSizeGridRegion = {
   stanceCenterX: Record<string, number>;
+  /** Present for stacked (narrow) grids: each band's vertical centre. */
+  stanceCenterY?: Record<string, number>;
+  orientation?: "row" | "column";
   gapPx: number;
 };
 
@@ -56,7 +59,8 @@ export function layoutEqualSizeGrid(
   labelsMap: Record<string, string>,
   w: number,
   h: number,
-  fillDirection: EqualSizeGridFillDirection = EQUAL_SIZE_GRID_FILL_DIRECTION
+  fillDirection: EqualSizeGridFillDirection = EQUAL_SIZE_GRID_FILL_DIRECTION,
+  orientation: "row" | "column" = "row"
 ): EqualSizeGridRegion | null {
   if (!nodes || nodes.length === 0 || w < 10 || h < 10) return null;
   const order = [STANCE.AGAINST, STANCE.NEUTRAL, STANCE.APPROVE];
@@ -78,6 +82,7 @@ export function layoutEqualSizeGrid(
   if (total === 0) return null;
 
   const margin = Math.max(8, Math.min(w, h) * 0.02);
+  if (orientation === "column") return layoutStackedBands(groups, order, counts, total, w, h, margin);
   const usableW = Math.max(20, w - margin * 2);
   const usableH = Math.max(20, h - margin * 2);
   const activeBands = counts.filter((c) => c > 0).length;
@@ -137,4 +142,61 @@ export function layoutEqualSizeGrid(
     xCursor += bandW + bandGutter;
   }
   return { stanceCenterX: regionCenters, gapPx: bandGutter };
+}
+
+
+/** Narrow screens: stance bands stacked top to bottom, sharing one column count. */
+function layoutStackedBands(
+  groups: Record<string, EqualSizeGridNode[]>,
+  order: string[],
+  counts: number[],
+  total: number,
+  w: number,
+  h: number,
+  margin: number
+): EqualSizeGridRegion | null {
+  const usableW = Math.max(20, w - margin * 2);
+  const usableH = Math.max(20, h - margin * 2);
+  const activeBands = counts.filter((c) => c > 0).length;
+  const bandGutter = Math.max(6, usableH * 0.015);
+  const gridH = Math.max(10, usableH - bandGutter * Math.max(0, activeBands - 1));
+  let best: { C: number; cell: number; rows: number } | null = null;
+  for (let C = 1; C <= Math.min(total, 200); C++) {
+    let rows = 0;
+    for (const c of counts) if (c > 0) rows += Math.ceil(c / C);
+    const cell = Math.min(usableW / C, gridH / rows);
+    if (!best || cell > best.cell) best = { C, cell, rows };
+  }
+  if (!best) return null;
+  const { C, cell } = best;
+  const contentH = best.rows * cell + bandGutter * Math.max(0, activeBands - 1);
+  const startY = (h - contentH) / 2;
+  const avatarSide = Math.max(6, cell * 0.9);
+  const centersY: Record<string, number> = {};
+  const centersX: Record<string, number> = {};
+  let yCursor = startY;
+  for (let gi = 0; gi < order.length; gi++) {
+    const key = order[gi]!;
+    const list = groups[key]!;
+    centersX[key] = w / 2;
+    if (!list.length) {
+      centersY[key] = yCursor;
+      continue;
+    }
+    const rows = Math.ceil(list.length / C);
+    const bandCols = Math.min(C, list.length);
+    const startX = (w - bandCols * cell) / 2;
+    centersY[key] = yCursor + (rows * cell) / 2;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i]!;
+      n.x = startX + (i % C) * cell + cell / 2;
+      n.y = yCursor + Math.floor(i / C) * cell + cell / 2;
+      n.vx = 0;
+      n.vy = 0;
+      n.side = avatarSide;
+      n.half = avatarSide / 2;
+    }
+    yCursor += rows * cell + bandGutter;
+  }
+  return { stanceCenterX: centersX, stanceCenterY: centersY, orientation: "column", gapPx: bandGutter };
 }

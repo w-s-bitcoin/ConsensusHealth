@@ -87,13 +87,16 @@ export function deterministicUnit(handle: unknown, salt: string): number {
 export function seedInfluenceLayoutPosition(
   node: { handle: unknown; x: number; y: number; vx: number; vy: number },
   stanceCenterX: number,
-  viewportH: number
+  viewportH: number,
+  /** Stacked (narrow) layout: seed compactly around this stance centre instead. */
+  stanceCenterY?: number
 ): void {
   const xJitter = (deterministicUnit(node.handle, "layout-x") - 0.5) * 90;
   const yJitter =
-    (deterministicUnit(node.handle, "layout-y") - 0.5) * Math.min(viewportH * 0.5, 460);
+    (deterministicUnit(node.handle, "layout-y") - 0.5) *
+    (stanceCenterY == null ? Math.min(viewportH * 0.5, 460) : 90);
   node.x = stanceCenterX + xJitter;
-  node.y = viewportH / 2 + yJitter;
+  node.y = (stanceCenterY ?? viewportH / 2) + yJitter;
   node.vx = 0;
   node.vy = 0;
 }
@@ -150,6 +153,7 @@ export function breathingHaloAlpha(
 
 type RegionLike = {
   stanceCenterX: Record<string, number>;
+  stanceCenterY?: Record<string, number>;
   width?: number;
 };
 
@@ -174,11 +178,12 @@ export function createForceInfluenceCenterBias(
   function force(alpha?: number) {
     const r = getRegion();
     if (!r || !nodes.length) return;
-    const cy = viewportH / 2;
     const kBase = Math.max(0, strength) * (alpha ?? 1);
     for (const node of nodes) {
       const stance = getStance(node, getLabels());
       const cx = r.stanceCenterX[stance] ?? (r.width ?? 0) / 2;
+      // Stacked clouds pull toward each stance's own centre; the row uses mid-height.
+      const cy = r.stanceCenterY?.[stance] ?? viewportH / 2;
       const influence = getInfluence(node);
       const k = kBase * centerBiasMultiplier(influence) * stanceBiasMultiplier(stance);
       node.vx += (cx - node.x) * k;

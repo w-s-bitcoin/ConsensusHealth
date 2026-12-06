@@ -286,7 +286,10 @@ test("ConsensusOverview UI distinguishes unique participants from stance selecti
 
 test("overview hides proposal-specific footer and statistics controls", () => {
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
-  assert.match(appSrc, /\{!showOverview \? <div style=\{styles\.footerNote\}/);
+  // Footer disclaimer (stacked mobile preview: behind the info button) is
+  // proposal-specific: overview hides it.
+  assert.match(appSrc, /\{!showOverview \? \(\s*stackedLayout \?/);
+  assert.match(appSrc, /<div style=\{styles\.footerNote\}>\{footerNoteContent\}<\/div>/);
   assert.match(appSrc, /\{!showOverview \? \(\s*<>\s*<button[^>]+onClick=\{openStatsModal\}/);
   assert.match(appSrc, /setShowStatsModal\(false\)/);
 });

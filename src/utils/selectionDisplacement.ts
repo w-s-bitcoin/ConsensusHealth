@@ -5,10 +5,10 @@
  * Nodes are placed nearest-first (by base distance from the selected avatar).
  * Each node may move ONLY outward along its own ray from the selected avatar,
  * by the minimum distance that
- *   0. (with `orbitMultiplier`) leaves a round "orbit" of empty space: the node's
- *      centre ends at least `selectionOrbitRadius` from the selected centre — the
- *      selected and neighbour circumscribed circles (+ orbit multiplier, gap), as
- *      the original selection orbit carved out,
+ *   0. (with `orbitMultiplier`) leaves an evenly rounded opening: the node's
+ *      nearest EDGE ends at least `haloGap` from a rounded-square outline around
+ *      the selected avatar (see `selectionHaloParams`), whatever its size or
+ *      direction — so large and tiny neighbours line the opening alike,
  *   1. clears the grown selected square (+ selectedGap),
  *   2. clears every already-placed node (+ neighborGap), and
  *   3. keeps the base above/below (or left/right) order with every already-
@@ -46,9 +46,9 @@ export type SelectionDisplacementOptions = {
   /** Clearance between any two other squares touched by the displacement. */
   neighborGap?: number;
   /**
-   * Enables the round breathing space around the selected avatar (> 0): scales the
-   * selected avatar's circumscribed radius, mirroring the force-sim collision
-   * radius. Omitted/0 = square clearance only.
+   * Enables the rounded breathing space around the selected avatar (> 0).
+   * Omitted/0 = square clearance only. (Kept as the switch for API compatibility;
+   * the opening's geometry comes from `selectionHaloParams`.)
    */
   orbitMultiplier?: number;
   /** @deprecated Kept for API compatibility; the sweep is a single exact pass. */
@@ -58,16 +58,32 @@ export type SelectionDisplacementOptions = {
 };
 
 const EPS = 1e-6;
-const ORBIT_RADIUS_PAD = 0.6;
+
+/** Rendered corner radius of an avatar of `side` (matches the canvas draw). */
+export function avatarCornerRadius(side: number): number {
+  return Math.min(14, Math.max(0, side) * 0.22);
+}
 
 /**
- * Centre distance a neighbour of half-side `nodeHalf` keeps from a selected
- * avatar of half-side `selectedHalf`: both circumscribed circles (the selected one
- * scaled by `orbitMultiplier`) plus `gap`. Same geometry as the original orbit.
+ * Opening around a selected avatar of `selectedSide`: a rounded square of the
+ * avatar's half-extent whose corner radius is 2.2x the avatar's own corner radius
+ * (so the avatar's corners never poke through), and a visible gap of
+ * 0.30·side + 1 from that outline to every neighbour's nearest edge.
  */
-export function selectionOrbitRadius(selectedHalf: number, nodeHalf: number, gap: number, orbitMultiplier: number): number {
-  const sel = (Math.SQRT2 * Math.max(0, selectedHalf) + ORBIT_RADIUS_PAD) * Math.max(0, orbitMultiplier);
-  return sel + Math.SQRT2 * Math.max(0, nodeHalf) + ORBIT_RADIUS_PAD + Math.max(0, gap);
+export function selectionHaloParams(selectedSide: number): { half: number; cornerRadius: number; gap: number } {
+  const side = Math.max(1, selectedSide);
+  const half = side / 2;
+  return { half, cornerRadius: Math.min(half, 2.2 * avatarCornerRadius(side)), gap: 0.3 * side + 1 };
+}
+
+/**
+ * Visible distance from the selected avatar's halo outline (centre sx, sy) to a
+ * neighbour square of half-side `h` centred at (x, y). Negative = inside.
+ */
+export function selectionHaloGap(sx: number, sy: number, selectedSide: number, x: number, y: number, h: number): number {
+  const { half, cornerRadius } = selectionHaloParams(selectedSide);
+  const core = half - cornerRadius;
+  return Math.hypot(Math.max(Math.abs(x - sx) - core - h, 0), Math.max(Math.abs(y - sy) - core - h, 0)) - cornerRadius;
 }
 
 function hashUnit(key: string): number {
@@ -203,6 +219,7 @@ export function computeSelectionDisplacement<N extends DisplaceableNode>(
   const sy = selected.y;
   const selHalf = selectedSide / 2;
   const orbitMul = Number(options.orbitMultiplier) > 0 ? Number(options.orbitMultiplier) : 0;
+  const halo = selectionHaloParams(selectedSide);
 
   // Nearest first; ties by handle, then input index (deterministic).
   const others = nodes
@@ -227,10 +244,26 @@ export function computeSelectionDisplacement<N extends DisplaceableNode>(
     const h = (m.side || 0) / 2;
     const [ux, uy] = d < EPS ? tieDirection(m, selected, idx) : [(m.x - sx) / d, (m.y - sy) / d];
     let t = 0;
-    // 0. Round orbit: moving outward along the ray, the centre distance is d + t.
+    // 0. Rounded opening: the neighbour's nearest edge must clear the halo outline
+    //    by the halo gap. Along the outward ray the gap grows monotonically, so
+    //    the smallest sufficient move is found by bisection.
     if (orbitMul > 0) {
-      const orbit = selectionOrbitRadius(selHalf, h, selectedGap, orbitMul);
-      if (d < orbit - EPS) t = orbit - d;
+      const gapAt = (r: number) => selectionHaloGap(sx, sy, selectedSide, sx + ux * r, sy + uy * r, h);
+      if (gapAt(d) < halo.gap - EPS) {
+        let lo = d;
+        // Guarantee a true upper bracket (the gap grows without bound along the ray).
+        let hi = d + selHalf + halo.gap + 2 * h + 4;
+        for (let grow = 0; grow < 64 && gapAt(hi) < halo.gap; grow++) {
+          lo = hi;
+          hi = d + (hi - d) * 2 + 1;
+        }
+        for (let i = 0; i < 60 && hi - lo > 1e-7; i++) {
+          const mid = (lo + hi) / 2;
+          if (gapAt(mid) >= halo.gap) hi = mid;
+          else lo = mid;
+        }
+        t = hi - d;
+      }
     }
     for (let guard = 0; guard < 1024; guard++) {
       let next = t;

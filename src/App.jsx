@@ -25,6 +25,7 @@ import {
   placeExplanationBadges,
 } from "./utils/explanationBadge";
 import { explanationForDisplay, HAS_EXPLANATION_LABEL } from "./utils/explanationDisplay";
+import { computeColumnStanceRegions, shouldStackStances } from "./utils/stanceRegions";
 import {
   adminStanceErrorMessage,
   findRosterAccount,
@@ -468,7 +469,7 @@ function createStanceZoneSprite(color, radius, alpha) {
  * lopsided the counts are, and is screen-width independent (the fit step scales
  * it to the viewport), so phone and desktop stay consistent.
  */
-function computeStanceRegions(nodes, labels, width) {
+function computeStanceRegions(nodes, labels, width, height, stacked = false) {
   if (!nodes || nodes.length === 0) return null;
   let redArea = 0, greyArea = 0, greenArea = 0;
   for (const d of nodes) {
@@ -478,6 +479,11 @@ function computeStanceRegions(nodes, labels, width) {
     if (stance === STANCE.AGAINST) redArea += area;
     else if (stance === STANCE.APPROVE) greenArea += area;
     else greyArea += area; // neutral + unlabeled
+  }
+
+  // Stacked preview (narrow screens): against above neutral above approve.
+  if (stacked && Number.isFinite(height) && height > 0 && shouldStackStances(width)) {
+    return computeColumnStanceRegions({ against: redArea, neutral: greyArea, approve: greenArea }, width, height);
   }
 
   const mid = width / 2;
@@ -520,6 +526,21 @@ function forceStanceBounds(regionRef, labelsRef, k = 0.06) {
   function force() {
     const r = regionRef.current;
     if (!r) return;
+    if (r.orientation === "column") {
+      // Stacked clouds: the same bounds, along y.
+      for (const node of nodes) {
+        const stance = getNodeStance(node, labelsRef.current);
+        if (stance === STANCE.AGAINST && node.y > r.redEnd) {
+          node.vy -= k * (node.y - r.redEnd);
+        } else if (stance === STANCE.NEUTRAL) {
+          if (node.y < r.greyStart) node.vy += k * (r.greyStart - node.y);
+          else if (node.y > r.greyEnd) node.vy -= k * (node.y - r.greyEnd);
+        } else if (stance === STANCE.APPROVE && node.y < r.greenStart) {
+          node.vy += k * (r.greenStart - node.y);
+        }
+      }
+      return;
+    }
     for (const node of nodes) {
       const stance = getNodeStance(node, labelsRef.current);
       if (stance === STANCE.AGAINST && node.x > r.redEnd) {
@@ -536,6 +557,32 @@ function forceStanceBounds(regionRef, labelsRef, k = 0.06) {
   return force;
 }
 
+/** Equal x/y pull toward each stance centre for stacked (narrow-screen) clouds. */
+const STACKED_CLOUD_PULL = 0.07;
+
+/**
+ * Stance pull forces for a (re)computed region set. Row: the wide layout's x pull
+ * (unchanged; pullY toward h/2 is left alone unless the caller resets it). Column:
+ * equal pull toward each stance centre on both axes.
+ */
+function applyStanceAxisForces(sim, regions, labelsMap, w, h, opts = {}) {
+  if (regions?.orientation === "column") {
+    sim.force("stanceX", forceX(w / 2).strength(STACKED_CLOUD_PULL));
+    sim.force(
+      "pullY",
+      forceY((d) => regions.stanceCenterY[getNodeStance(d, labelsMap)] ?? h / 2).strength(STACKED_CLOUD_PULL)
+    );
+    return;
+  }
+  const stanceCenterX = regions
+    ? (d) => regions.stanceCenterX[getNodeStance(d, labelsMap)] ?? w / 2
+    : () => w / 2;
+  sim.force("stanceX", forceX(stanceCenterX).strength(0.11));
+  // Same as before this helper existed: the resize path resets pullY, the
+  // stance-change path leaves it alone.
+  if (!opts.keepPullY) sim.force("pullY", forceY(h / 2).strength(0.03));
+}
+
 /** Weak stance-center anchor: gently stabilizes each cluster's visual center without rigidizing packing. */
 function forceStanceAnchor(regionRef, labelsRef, strength = 0.016) {
   let nodes;
@@ -547,13 +594,17 @@ function forceStanceAnchor(regionRef, labelsRef, strength = 0.016) {
       const stance = getNodeStance(node, labelsRef.current);
       const cx = r.stanceCenterX[stance] ?? (r.width || 0) / 2;
       node.vx += (cx - node.x) * k;
+      if (r.orientation === "column") {
+        const cy = r.stanceCenterY?.[stance] ?? (r.height || 0) / 2;
+        node.vy += (cy - node.y) * k;
+      }
     }
   }
   force.initialize = (n) => { nodes = n; };
   return force;
 }
 
-function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
+function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45, axis = "x") {
   if (!Array.isArray(nodes) || nodes.length === 0) return;
   const bounds = {
     [STANCE.AGAINST]: { min: Infinity, max: -Infinity, count: 0 },
@@ -565,8 +616,8 @@ function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
     const b = bounds[stance];
     if (!b) continue;
     const half = Number.isFinite(n?.half) ? n.half : Math.max(1, Number(n?.side || 0) / 2);
-    const left = n.x - half;
-    const right = n.x + half;
+    const left = n[axis] - half;
+    const right = n[axis] + half;
     if (left < b.min) b.min = left;
     if (right > b.max) b.max = right;
     b.count += 1;
@@ -586,8 +637,8 @@ function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
 
   for (const n of nodes) {
     const stance = getNodeStance(n, labelsMap);
-    if (stance === STANCE.AGAINST) n.x += shiftAgainst;
-    else if (stance === STANCE.APPROVE) n.x += shiftApprove;
+    if (stance === STANCE.AGAINST) n[axis] += shiftAgainst;
+    else if (stance === STANCE.APPROVE) n[axis] += shiftApprove;
   }
 }
 
@@ -599,14 +650,16 @@ function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
 // production/experimental positions are recomputed with the refined layout.
 const LAYOUT_CACHE_KEY = "consensushealth:layout:v3";
 
-function computeLayoutSignature(nodes, labelsMap, w, h, plebsMode, equalAvatarSizeEnabled) {
+function computeLayoutSignature(nodes, labelsMap, w, h, plebsMode, equalAvatarSizeEnabled, stackedLayout = false) {
   const parts = nodes
     .map((n) => `${normalizeHandle(n.handle)}:${getNodeStance(n, labelsMap)}:${Math.round(n.side)}`)
     .sort();
   const str = parts.join("|");
   let hash = 0;
   for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) | 0;
-  return `${hash}|${nodes.length}|${Math.round(w)}x${Math.round(h)}|${plebsMode ? 1 : 0}|${equalAvatarSizeEnabled ? 1 : 0}`;
+  // The stacked preview gets its own key; every other signature is unchanged.
+  const stacked = stackedLayout ? "|col" : "";
+  return `${hash}|${nodes.length}|${Math.round(w)}x${Math.round(h)}|${plebsMode ? 1 : 0}|${equalAvatarSizeEnabled ? 1 : 0}${stacked}`;
 }
 
 function loadLayoutPositions(signature) {
@@ -1110,6 +1163,33 @@ export default function App() {
   const statsDataRef = useRef(null);
   const statsFetchStartedAtRef = useRef(0);
   const [showDonateModal, setShowDonateModal] = useState(false);
+  /** Narrow screens: the footer disclaimer lives behind a small info button. */
+  const [footerInfoOpen, setFooterInfoOpen] = useState(false);
+  const footerInfoButtonRef = useRef(null);
+  const footerInfoPanelRef = useRef(null);
+  /** Measured bottom safe-area inset (px) for the cloud fit; read on resize, not per frame. */
+  const safeBottomRef = useRef(0);
+  const safeProbeRef = useRef(null);
+  // Escape or a tap outside closes the info panel; Escape returns focus to its button.
+  useEffect(() => {
+    if (!footerInfoOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      setFooterInfoOpen(false);
+      footerInfoButtonRef.current?.focus?.();
+    };
+    const onDown = (e) => {
+      const t = e.target;
+      if (footerInfoPanelRef.current?.contains(t) || footerInfoButtonRef.current?.contains(t)) return;
+      setFooterInfoOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown);
+    };
+  }, [footerInfoOpen]);
   const [adminOptionsOpen, setAdminOptionsOpen] = useState(false);
   // Avatar profile dropdown (holds Log out), toggled by clicking the avatar.
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -1554,6 +1634,36 @@ export default function App() {
   const meHasStance = userHasChosenStance(meForActiveProposal);
   const meHandleLower = safeLower(me?.handle);
   const isPrivilegedEditor = useMemo(() => isPrivilegedManualEditor(me?.handle), [me?.handle]);
+  // Owner-only staged release: the new mobile view (stacked clouds, compact header,
+  // mobile fit and footer) is a preview for the signed-in admin only. Everyone
+  // else keeps the previous phone presentation. Frontend preview, not a security
+  // boundary; it uses the current session identity.
+  const mobilePreview = me?.authenticated === true && isPrivilegedEditor;
+  const stackedLayout = mobilePreview && shouldStackStances(w);
+  const stackedLayoutRef = useRef(stackedLayout);
+  stackedLayoutRef.current = stackedLayout;
+  const mobilePreviewRef = useRef(mobilePreview);
+  mobilePreviewRef.current = mobilePreview;
+  // Preview only: measure the bottom safe-area inset (probe rendered with the
+  // stacked layout) on mount, resize and rotation — never per frame.
+  useEffect(() => {
+    const measure = () => {
+      const el = safeProbeRef.current;
+      const next = el ? Math.max(0, Math.round(el.getBoundingClientRect().height)) : 0;
+      if (next !== safeBottomRef.current) {
+        safeBottomRef.current = next;
+        frozenFitRef.current = null;
+        drawRef.current?.();
+      }
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+    };
+  }, [loading, err, stackedLayout]);
   const isStanceAnalystUser = useMemo(
     () => me?.authenticated === true && isStanceAnalyst(me?.handle),
     [me?.authenticated, me?.handle]
@@ -3851,12 +3961,15 @@ export default function App() {
     filterMembershipPrevNodesRef.current = nodes;
 
     if (useInfluenceLayout && !equalAvatarSizeEnabled) {
-      const regionsPreview = computeStanceRegions(nodes, labelsRef.current, w);
+      const regionsPreview = computeStanceRegions(nodes, labelsRef.current, w, h, stackedLayout);
       const previewCenterX = regionsPreview
         ? (d) => regionsPreview.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? w / 2
         : () => w / 2;
+      const previewCenterY = regionsPreview?.orientation === "column"
+        ? (d) => regionsPreview.stanceCenterY[getNodeStance(d, labelsRef.current)] ?? h / 2
+        : null;
       for (const n of nodes) {
-        seedInfluenceLayoutPosition(n, previewCenterX(n), h);
+        seedInfluenceLayoutPosition(n, previewCenterX(n), h, previewCenterY ? previewCenterY(n) : undefined);
       }
     }
 
@@ -3950,7 +4063,7 @@ export default function App() {
       }
       layoutSettlingRef.current = false;
       simRef.current = null;
-      regionRef.current = layoutEqualSizeGrid(nodes, labelsRef.current, w, h);
+      regionRef.current = layoutEqualSizeGrid(nodes, labelsRef.current, w, h, undefined, stackedLayout ? "column" : "row");
       invalidatePanLayer();
       if (runFilterTransition) {
         armFilterEnterAnimations(nodes, labelsRef.current);
@@ -3964,8 +4077,12 @@ export default function App() {
     }
 
     // Proportional stance regions (weight = sum sqrt(followers) per stance)
-    const regions = computeStanceRegions(nodes, labelsRef.current, w);
+    const regions = computeStanceRegions(nodes, labelsRef.current, w, h, stackedLayout);
     regionRef.current = regions;
+    const stacked = regions?.orientation === "column";
+    const stanceCenterY = stacked
+      ? (d) => regions.stanceCenterY[getNodeStance(d, labelsRef.current)] ?? h / 2
+      : () => h / 2;
 
     const stanceCenterX = regions
       ? (d) => regions.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? w / 2
@@ -3991,10 +4108,12 @@ export default function App() {
       .velocityDecay(0.4)
       .force("center", forceCenter(w / 2, h / 2))
       // Plebs mode uses denser per-stance blobs by relaxing hard X bounds and using slightly stronger packing.
-      .force("stanceX", forceX(stanceCenterX).strength(plebsMode ? 0.075 : 0.11))
+      // Stacked clouds: equal pull on both axes toward each stance centre so every
+      // cloud settles round and compact (not a flattened band).
+      .force("stanceX", forceX(stanceCenterX).strength(stacked ? STACKED_CLOUD_PULL : plebsMode ? 0.075 : 0.11))
       .force("stanceAnchor", forceStanceAnchor(regionRef, labelsRef, anchorStrength))
       .force("stanceBounds", plebsMode ? null : forceStanceBounds(regionRef, labelsRef, 0.07))
-      .force("pullY", forceY(h / 2).strength(plebsMode ? 0.06 : 0.03))
+      .force("pullY", forceY(stanceCenterY).strength(stacked ? STACKED_CLOUD_PULL : plebsMode ? 0.06 : 0.03))
       .force("charge", forceManyBody().strength(plebsMode ? -6 : -4))
       .force(
         "collide",
@@ -4037,7 +4156,8 @@ export default function App() {
       w,
       h,
       plebsMode,
-      equalAvatarSizeEnabled
+      equalAvatarSizeEnabled,
+      stackedLayout
     );
     const cachedPos = loadLayoutPositions(layoutSig);
     const restored = cachedPos ? applyLayoutPositions(nodes, cachedPos) : 0;
@@ -4086,10 +4206,12 @@ export default function App() {
         continue;
       }
       if (useInfluenceLayout) {
-        seedInfluenceLayoutPosition(n, stanceCenterX(n), h);
+        seedInfluenceLayoutPosition(n, stanceCenterX(n), h, stacked ? stanceCenterY(n) : undefined);
       } else {
         n.x = stanceCenterX(n) + (Math.random() - 0.5) * 60;
-        n.y = h / 2 + (Math.random() - 0.5) * Math.min(h * 0.5, 400);
+        n.y = stacked
+          ? stanceCenterY(n) + (Math.random() - 0.5) * 60
+          : h / 2 + (Math.random() - 0.5) * Math.min(h * 0.5, 400);
         n.vx = 0;
         n.vy = 0;
       }
@@ -4111,7 +4233,7 @@ export default function App() {
         return;
       }
       if (!plebsMode) {
-        normalizeIslandEdgeGaps(nodes, labelsRef.current, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5);
+        normalizeIslandEdgeGaps(nodes, labelsRef.current, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5, stacked ? "y" : "x");
       }
       sim.stop();
       saveLayoutPositions(layoutSig, nodes);
@@ -4139,7 +4261,7 @@ export default function App() {
     };
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, err, visibleMembershipKey, w, h, plebsMode, equalAvatarSizeEnabled, stanceListsViewEnabled, useInfluenceLayout]);
+  }, [loading, err, visibleMembershipKey, w, h, plebsMode, equalAvatarSizeEnabled, stanceListsViewEnabled, useInfluenceLayout, stackedLayout]);
 
   // Filter transition RAF must not leak across unmount or get killed by layout rebuilds.
   useEffect(() => {
@@ -4156,15 +4278,17 @@ export default function App() {
     const sim = simRef.current;
     const nodes = nodesRef.current;
     if (!sim || !nodes || nodes.length === 0) return;
-    const regions = computeStanceRegions(nodes, labelsRef.current, w);
+    const regions = computeStanceRegions(nodes, labelsRef.current, w, h, stackedLayoutRef.current);
     regionRef.current = regions;
-    const stanceCenterX = regions
-      ? (d) => regions.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? w / 2
-      : () => w / 2;
     sim.force("center", forceCenter(w / 2, h / 2));
-    sim.force("stanceX", forceX(stanceCenterX).strength(0.11));
-    sim.force("pullY", forceY(h / 2).strength(0.03));
-    normalizeIslandEdgeGaps(nodes, labelsRef.current, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.4);
+    applyStanceAxisForces(sim, regions, labelsRef.current, w, h);
+    normalizeIslandEdgeGaps(
+      nodes,
+      labelsRef.current,
+      Math.max(16, (regions?.gapPx || 12) * 0.85),
+      0.4,
+      regions?.orientation === "column" ? "y" : "x"
+    );
     drawRef.current();
     reapplySelectionFxAfterLayout();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4179,7 +4303,7 @@ export default function App() {
     // column when a stance changes (no force sim involved).
     if (equalAvatarSizeEnabled) {
       if (nodes && nodes.length > 0) {
-        regionRef.current = layoutEqualSizeGrid(nodes, labels, w, h);
+        regionRef.current = layoutEqualSizeGrid(nodes, labels, w, h, undefined, stackedLayoutRef.current ? "column" : "row");
       }
       draw();
       return;
@@ -4192,12 +4316,9 @@ export default function App() {
     // Don't start a competing settle; the mount effect will paint when done.
     if (layoutSettlingRef.current) return;
 
-    const regions = computeStanceRegions(nodes, labels, w);
+    const regions = computeStanceRegions(nodes, labels, w, h, stackedLayoutRef.current);
     regionRef.current = regions;
-    const stanceCenterX = regions
-      ? (d) => regions.stanceCenterX[getNodeStance(d, labels)] ?? w / 2
-      : () => w / 2;
-    sim.force("stanceX", forceX(stanceCenterX).strength(0.11));
+    applyStanceAxisForces(sim, regions, labels, w, h, { keepPullY: true });
 
     // Reflow after a stance change across animation frames (no fly-in: drawing is
     // suppressed until the reflow settles, then painted once).
@@ -4219,7 +4340,7 @@ export default function App() {
         settleRafRef.current = requestAnimationFrame(settleChunk);
         return;
       }
-      normalizeIslandEdgeGaps(nodes, labels, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5);
+      normalizeIslandEdgeGaps(nodes, labels, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5, regions?.orientation === "column" ? "y" : "x");
       sim.stop();
       settleRafRef.current = 0;
       layoutSettlingRef.current = false;
@@ -6012,7 +6133,7 @@ export default function App() {
       const blobH = Math.max(1, maxY - minY);
       // Fill the canvas below fixed card clearance, leaving a small footer margin;
       // this area never changes when an avatar/card/explanation is selected.
-      const cloudViewport = cloudFitViewport(ch, cw);
+      const cloudViewport = cloudFitViewport(ch, cw, safeBottomRef.current, mobilePreviewRef.current);
       const pad = 28;
       let nextFitScale = Math.min((cw - pad * 2) / blobW, (cloudViewport.height - pad * 2) / blobH) * 0.96;
       let maxNodeSide = 1;
@@ -6121,9 +6242,12 @@ export default function App() {
         const rad = sprite.width / 2;
         ctx.drawImage(sprite, cx - rad, cy - rad);
       };
-      drawZone(redZone, againstX, zoneY);
-      drawZone(neutralZone, neutralX, zoneY);
-      drawZone(greenZone, approveX, zoneY);
+      // Stacked clouds: each zone sits on its own stance centre.
+      const zoneYOf = (stance) =>
+        r?.orientation === "column" ? (r.stanceCenterY?.[stance] ?? zoneCyWorld) * scale + ty : zoneY;
+      drawZone(redZone, againstX, zoneYOf(STANCE.AGAINST));
+      drawZone(neutralZone, neutralX, zoneYOf(STANCE.NEUTRAL));
+      drawZone(greenZone, approveX, zoneYOf(STANCE.APPROVE));
     }
 
     ctx.save();
@@ -7018,6 +7142,32 @@ export default function App() {
     />
   ) : null;
 
+  // Disclaimer lines: always-visible footer on wide screens, info panel on narrow.
+  const footerNoteContent = (
+    <>
+      <div style={styles.footerNoteLine}>
+        <span>
+          {isFinalProposal(activeProposal)
+            ? "Final positions are self-reported or curated and are now read-only."
+            : activeProposal?.bipNumber == null
+              ? "Answers are self-reported by authenticated accounts for this open question. Not a binding vote."
+              : "Positions are self-reported by authenticated accounts for this ongoing proposal."}
+        </span>
+        {isFinalProposal(activeProposal) ? <CuratedStanceInfo /> : null}
+      </div>
+      {stanceListsViewEnabled ? (
+        <div>Within each stance: avatar + @username, multi-column grid, followers (highest first).</div>
+      ) : equalAvatarSizeEnabled ? (
+        <div>
+          Equal-size avatars packed to fill the screen; within each stance, highest followers fill
+          left-to-right, then down.
+        </div>
+      ) : (
+        <div>Size of avatars is proportional to number of followers.</div>
+      )}
+    </>
+  );
+
   const brandTitle = (
     <div className="appHeader__brand" style={styles.brandWrap}>
       <img src={`${getBase()}/favicon.svg`} width="20" height="20" alt="" aria-hidden="true" style={{ flexShrink: 0 }} />
@@ -7115,7 +7265,12 @@ export default function App() {
           : undefined
       }
     >
-      <div ref={headerRef} className="appHeader" style={styles.header}>
+      <div
+        ref={headerRef}
+        className="appHeader"
+        data-mobile-preview={mobilePreview ? "1" : undefined}
+        style={styles.header}
+      >
         {brandTitle}
         <div
           ref={searchWrapRef}
@@ -7197,6 +7352,7 @@ export default function App() {
                 disabled={Boolean(galaxyTravel)}
                 onNavigate={travelToGalaxy}
                 onOverview={goToOverview}
+                mobilePreview={mobilePreview}
               />
             </Suspense>
           ) : null}
@@ -7263,7 +7419,7 @@ export default function App() {
         </div>
         <div className="appHeader__controls" style={styles.controls}>
           <div style={styles.accountBar}>
-          <div ref={adminOptionsRef} style={styles.optionsWrap}>
+          <div ref={adminOptionsRef} className="optionsWrap" style={styles.optionsWrap}>
             <button
               type="button"
               className="toolbarBtn"
@@ -7692,7 +7848,9 @@ export default function App() {
                     travel={galaxyTravel}
                     fromProposal={getProposalById(galaxyTravel?.from, proposalCatalog)}
                     toProposal={getProposalById(galaxyTravel?.to, proposalCatalog)}
-                    showDistantGalaxies={!equalAvatarSizeEnabled}
+                    // Narrow screens navigate via the header's previous/next galaxies;
+                    // floating side galaxies would sit over the stacked clouds.
+                    showDistantGalaxies={!equalAvatarSizeEnabled && !stackedLayout}
                   />
                 </Suspense>
               ) : null}
@@ -7882,29 +8040,70 @@ export default function App() {
           ) : null}
         </div>
       </div>
-      {!showOverview ? <div style={styles.footerNote}>
-        <div style={styles.footerNoteLine}>
-          <span>
-            {isFinalProposal(activeProposal)
-              ? "Final positions are self-reported or curated and are now read-only."
-              : activeProposal?.bipNumber == null
-                ? "Answers are self-reported by authenticated accounts for this open question. Not a binding vote."
-                : "Positions are self-reported by authenticated accounts for this ongoing proposal."}
-          </span>
-          {isFinalProposal(activeProposal) ? <CuratedStanceInfo /> : null}
-        </div>
-        {stanceListsViewEnabled ? (
-          <div>Within each stance: avatar + @username, multi-column grid, followers (highest first).</div>
-        ) : equalAvatarSizeEnabled ? (
-          <div>
-            Equal-size avatars packed to fill the screen; within each stance, highest followers fill
-            left-to-right, then down.
-          </div>
+      {!showOverview ? (
+        stackedLayout ? (
+          // Narrow screens: same disclaimer lines behind a small info button, so
+          // the bottom edge stays clear for the clouds and Statistics/Donate.
+          <>
+            <button
+              ref={footerInfoButtonRef}
+              type="button"
+              className="footerInfoButton"
+              aria-label="About these positions"
+              aria-expanded={footerInfoOpen}
+              aria-controls="footerInfoPanel"
+              onClick={() => setFooterInfoOpen((v) => !v)}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  fill="currentColor"
+                  d="M8 1.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Zm0 1.3a5.2 5.2 0 1 0 0 10.4A5.2 5.2 0 0 0 8 2.8Zm.75 4.45v4.25h-1.5V7.25h1.5ZM8 4.5a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8Z"
+                />
+              </svg>
+            </button>
+            {footerInfoOpen ? (
+              <div
+                ref={footerInfoPanelRef}
+                id="footerInfoPanel"
+                className="footerInfoPanel"
+                role="region"
+                aria-label="About these positions"
+              >
+                {footerNoteContent}
+              </div>
+            ) : null}
+          </>
         ) : (
-          <div>Size of avatars is proportional to number of followers.</div>
-        )}
-      </div> : null}
-      <div style={styles.bottomControls}>
+          <div style={styles.footerNote}>{footerNoteContent}</div>
+        )
+      ) : null}
+      {stackedLayout ? (
+        <div
+          ref={safeProbeRef}
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            left: 0,
+            bottom: 0,
+            width: 0,
+            height: "var(--ch-safe-bottom, 0px)",
+            visibility: "hidden",
+            pointerEvents: "none",
+          }}
+        />
+      ) : null}
+      <div
+        style={
+          stackedLayout
+            ? {
+                ...styles.bottomControls,
+                // Mobile preview: clear the home indicator / notch.
+                right: "calc(18px + env(safe-area-inset-right, 0px))",
+                bottom: "calc(18px + var(--ch-safe-bottom, 0px))",
+              }
+            : styles.bottomControls
+        }
+      >
         {!showOverview ? (
           <>
             <button type="button" className="toolbarBtn" onClick={openStatsModal}>

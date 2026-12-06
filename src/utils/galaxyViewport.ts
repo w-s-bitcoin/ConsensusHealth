@@ -6,10 +6,32 @@
 
 export type Size = { w: number; h: number };
 
-/** Larger, higher desktop cloud; retain the taller card clearance on narrow screens. */
-export function cloudFitViewport(height: number, width = Infinity): { top: number; height: number } {
+/**
+ * Region of the canvas the cloud is fitted into.
+ * Wide (≥720): larger, higher desktop cloud (64 px top, small footer margin).
+ * Narrow (<720), public: taller 176 px card clearance (unchanged).
+ * Narrow, mobile preview (stacked clouds, admin only for now): a static ~88 px top
+ * reserve keeps the selected identity card clear (an open explanation card may
+ * overlay the cloud; the cloud never moves for it), and the bottom reserve clears
+ * the fixed Statistics/Donate bar (18 px margin + 36 px bar + breathing room)
+ * above the safe-area inset.
+ */
+export function cloudFitViewport(
+  height: number,
+  width = Infinity,
+  /** Bottom safe-area inset (notched phones); used by the mobile preview only. */
+  safeBottom = 0,
+  mobilePreview = false
+): { top: number; height: number } {
   const h = Math.max(1, Number(height) || 1);
-  const top = Math.min(h * 0.36, width < 720 ? 176 : 64);
+  const narrow = width < 720;
+  if (narrow && mobilePreview) {
+    const inset = Number.isFinite(safeBottom) && safeBottom > 0 ? safeBottom : 0;
+    const top = Math.min(h * 0.36, 88);
+    const bottom = Math.min(h * 0.12, 64) + inset;
+    return { top, height: Math.max(1, h - top - bottom) };
+  }
+  const top = Math.min(h * 0.36, narrow ? 176 : 64);
   const bottom = Math.min(h * 0.08, 40);
   return { top, height: Math.max(1, h - top - bottom) };
 }

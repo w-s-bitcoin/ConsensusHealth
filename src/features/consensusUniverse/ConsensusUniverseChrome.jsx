@@ -17,6 +17,7 @@ export default function ConsensusUniverseChrome({
   fromProposal,
   toProposal,
   showDistantGalaxies = true,
+  mobilePreview = false,
 }) {
   if (slot === "header") {
     return (
@@ -26,6 +27,7 @@ export default function ConsensusUniverseChrome({
         disabled={disabled}
         onNavigate={onNavigate}
         onOverview={onOverview}
+        mobilePreview={mobilePreview}
       />
     );
   }
