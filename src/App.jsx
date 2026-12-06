@@ -1026,7 +1026,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [errRequestId, setErrRequestId] = useState("");
-  const [accounts, setAccounts] = useState([]); // [{handle, followers_count, seed_follow_count, ...}]
+  const [accounts, setAccounts] = useState([]);
+  /** Question the loaded `accounts` belong to (set together with them). */
+  const [accountsProposalId, setAccountsProposalId] = useState(""); // [{handle, followers_count, seed_follow_count, ...}]
   const [mentions, setMentions] = useState([]); // tweet rows
   const [selectedHandle, setSelectedHandle] = useState(null);
   const [search, setSearch] = useState("");
@@ -1222,6 +1224,8 @@ export default function App() {
   /** Galaxy whose accounts are loaded, and whose nodes are currently laid out. */
   const accountsProposalRef = useRef("");
   const nodesProposalRef = useRef("");
+  /** Question whose scene state (selection/hover/layers) is current; reset on change. */
+  const lastSceneQuestionRef = useRef(null);
   const activeProposalIdRef = useRef("");
   const showOverviewRef = useRef(false);
   /** Current question's full roster (before display filters). */
@@ -3060,6 +3064,7 @@ export default function App() {
         if (restored) {
           if (dead) return;
           accountsProposalRef.current = proposalId;
+          setAccountsProposalId(proposalId);
           setAccounts(restored.accounts.filter((r) => (r?.handle ?? "").toString().trim().length > 0));
           if (restored.selectedHandle) setSelectedHandle(restored.selectedHandle);
           return;
@@ -3071,6 +3076,7 @@ export default function App() {
         const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
         perfSetMs("lastApiMs", performance.now() - apiStarted);
         accountsProposalRef.current = proposalId;
+        setAccountsProposalId(proposalId);
         setAccounts(accountsFiltered);
         setLabels({});
       } catch (e) {
@@ -4246,6 +4252,16 @@ export default function App() {
     if (intro.active && (showOverview || intro.proposalId !== activeProposalId)) {
       interruptNewStancesIntro();
     }
+    // Outgoing question's selection, hover/history and selection animation layers
+    // end here; they can never be shown or hit under the destination question.
+    if (lastSceneQuestionRef.current !== null && lastSceneQuestionRef.current !== activeProposalId) {
+      clearSelectionFxImmediate();
+      forceClearHoverUi();
+      setSelectedHandle(null);
+      badgeHitsRef.current = [];
+      kbFocusHandleRef.current = null;
+    }
+    lastSceneQuestionRef.current = activeProposalId;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- interruptNewStancesIntro declared later
   }, [activeProposalId, showOverview]);
 
@@ -5136,6 +5152,9 @@ export default function App() {
     const sctx = snap.canvas.getContext("2d");
     if (!sctx) return;
     sctx.setTransform(1, 0, 0, 1, 0, 0);
+    // The snapshot canvas is reused across intros (and galaxies): clear it so
+    // transparent areas of this frame never keep an earlier galaxy's pixels.
+    sctx.clearRect(0, 0, snap.canvas.width, snap.canvas.height);
     sctx.drawImage(canvas, 0, 0);
     snap.active = true;
     newStancesIntroRef.current.graphFrozen = true;
@@ -5834,6 +5853,14 @@ export default function App() {
     // Avatar loads still schedule draws that no-op here, then paint progressively
     // after settle without waiting for the full image set.
     // Filter transitions keep drawing enabled so exits remain visible mid-settle.
+    // Only the active question's own laid-out scene may paint. Until its roster
+    // is rebuilt (async load, remount after the loading screen), show an empty
+    // frame rather than the previous question's avatars under the new header.
+    if (!sceneOwnedByActiveQuestion()) {
+      clearCanvasBitmap(ctx, canvas);
+      return;
+    }
+
     const ftDraw = filterTransitionRef.current;
     if (layoutSettlingRef.current && !ftDraw.allowDrawDuringSettle && !ftDraw.active) return;
 
@@ -6654,7 +6681,14 @@ export default function App() {
   }
 
   // Hit test squares (screen -> world using current view)
+  /** The laid-out nodes belong to the question now on screen (never a previous one). */
+  function sceneOwnedByActiveQuestion() {
+    return Boolean(activeProposalIdRef.current) && nodesProposalRef.current === activeProposalIdRef.current;
+  }
+
   function hitTest(mx, my) {
+    // A previous question's nodes are never interactive under another question.
+    if (!sceneOwnedByActiveQuestion()) return null;
     // A visible badge protrudes past its avatar's corner; it selects that avatar.
     // Placement guarantees it never overlaps a neighbour, so no neighbour is stolen.
     if (!cameraInteractingRef.current) {
@@ -6831,6 +6865,7 @@ export default function App() {
   selectAtPointRef.current = selectAtCanvasPoint;
 
   function activateAvatarFromKeyboard(key) {
+    if (!sceneOwnedByActiveQuestion()) return;
     const n = nodesRef.current.find((nn) => normalizeHandle(nn.handle) === key);
     if (n) selectNode(n);
   }
@@ -6990,7 +7025,12 @@ export default function App() {
     </div>
   );
 
-  if (loading) {
+  // Synchronous, same-commit guard: the moment the question changes, the previous
+  // question's canvas bitmap, selected card and details are not rendered under the
+  // new header (effects that reset them run only after paint).
+  const awaitingQuestionData = !showOverview && !err && accountsProposalId !== activeProposalId;
+
+  if (loading || awaitingQuestionData) {
     return (
       <div style={styles.page}>
         <div style={styles.header}>
