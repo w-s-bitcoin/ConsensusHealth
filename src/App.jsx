@@ -25,6 +25,13 @@ import {
   placeExplanationBadges,
 } from "./utils/explanationBadge";
 import { explanationForDisplay, HAS_EXPLANATION_LABEL } from "./utils/explanationDisplay";
+import {
+  adminStanceErrorMessage,
+  findRosterAccount,
+  knownFollowers,
+  parseXHandleInput,
+  searchGalaxyRoster,
+} from "./utils/adminGalaxyPicker";
 import AvatarKeyboardNav from "./components/AvatarKeyboardNav";
 import { resolveCanvasDpr, syncWrapperCanvas } from "./utils/canvasDpr";
 import { createGraphIdleScheduler } from "./utils/graphIdleScheduler";
@@ -1149,10 +1156,13 @@ export default function App() {
   const [manualEditChoice, setManualEditChoice] = useState("neutral");
   const [manualEditBusy, setManualEditBusy] = useState(false);
   const [manualEditError, setManualEditError] = useState("");
-  const [manualUserPickerOpen, setManualUserPickerOpen] = useState(false);
+  /** Question id the picker was opened for (null = closed); stale ids never render. */
+  const [manualUserPickerFor, setManualUserPickerFor] = useState(null);
   const [manualUserQuery, setManualUserQuery] = useState("");
-  const [adminUserDirectory, setAdminUserDirectory] = useState([]);
-  const [adminUserDirectoryLoading, setAdminUserDirectoryLoading] = useState(false);
+  /** "existing" = users already in this galaxy; "add" = add by @handle. */
+  const [manualPickerMode, setManualPickerMode] = useState("existing");
+  const [manualAddInput, setManualAddInput] = useState("");
+  const [manualAddError, setManualAddError] = useState("");
   const [labels, setLabels] = useState(() => ({}));
   const [dropdownHoverHandle, setDropdownHoverHandle] = useState(null);
   const adminOptionsRef = useRef(null);
@@ -1758,19 +1768,12 @@ export default function App() {
     ((String(manualEditTarget?.x_user_id ?? "").trim() &&
       String(manualEditTarget?.x_user_id ?? "").trim() === String(me?.x_user_id ?? "").trim()) ||
       normalizeHandle(manualEditTarget?.handle) === normalizeHandle(me?.handle));
-  const manualUserPickerResults = useMemo(() => {
-    const query = manualUserQuery.trim().toLowerCase().replace(/^@+/, "");
-    return adminUserDirectory
-      .filter((user) => normalizeHandle(user?.handle) !== normalizeHandle(me?.handle))
-      .filter((user) => {
-        if (!query) return true;
-        const handle = normalizeHandle(user?.handle);
-        const name = String(user?.name || "").toLowerCase();
-        return handle.includes(query) || name.includes(query);
-      })
-      .sort((a, b) => Number(b?.followers_count || 0) - Number(a?.followers_count || 0))
-      .slice(0, 30);
-  }, [adminUserDirectory, manualUserQuery, me?.handle]);
+  // The CURRENT question's full roster (before display filters such as Plebs or
+  // "With explanations"), never a cross-question directory.
+  const manualUserPickerResults = useMemo(
+    () => searchGalaxyRoster(accounts, manualUserQuery, { excludeHandle: me?.handle, limit: 50 }),
+    [accounts, manualUserQuery, me?.handle]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -2241,45 +2244,105 @@ export default function App() {
     await fetchStats({ forceLoading: false });
   }
 
-  async function openManualUserPicker() {
-    if (!isPrivilegedEditor) return;
+  function openManualUserPicker() {
+    if (!isPrivilegedEditor || showOverview) return;
     setAdminOptionsOpen(false);
-    setManualUserPickerOpen(true);
+    setProfileMenuOpen(false);
+    setManualPickerMode("existing");
     setManualUserQuery("");
-    if (adminUserDirectory.length || adminUserDirectoryLoading) return;
-    setAdminUserDirectoryLoading(true);
-    try {
-      const result = await fetchCommunityUsersResult({ proposal: DEFAULT_PROPOSAL_ID });
-      if (result.ok) setAdminUserDirectory(result.users);
-    } finally {
-      setAdminUserDirectoryLoading(false);
-    }
+    setManualAddInput("");
+    setManualAddError("");
+    setManualUserPickerFor(activeProposalId);
   }
 
-  function selectManualUser(user) {
-    const handle = normalizeHandle(user?.handle);
+  function closeManualUserPicker() {
+    setManualUserPickerFor(null);
+    setManualAddError("");
+  }
+
+  // A question switch, overview, sign-out or privilege change discards any open
+  // picker/editor state, so it can neither reappear later nor write to another galaxy.
+  const manualEditScope = `${activeProposalId}|${showOverview ? 1 : 0}|${isPrivilegedEditor ? 1 : 0}|${normalizeHandle(me?.handle)}`;
+  const [manualEditScopeSeen, setManualEditScopeSeen] = useState(manualEditScope);
+  if (manualEditScopeSeen !== manualEditScope) {
+    setManualEditScopeSeen(manualEditScope);
+    setManualUserPickerFor(null);
+    setManualAddError("");
+    if (!manualEditBusy) setManualEditTarget(null);
+  }
+
+  const manualUserPickerOpen =
+    isPrivilegedEditor && !showOverview && manualUserPickerFor != null && manualUserPickerFor === activeProposalId;
+  const manualEditOpen =
+    isPrivilegedEditor &&
+    !showOverview &&
+    Boolean(manualEditTarget) &&
+    (!manualEditTarget.proposalId || manualEditTarget.proposalId === activeProposalId);
+
+  /** Existing user in THIS galaxy: their current stance for this question. */
+  function selectManualUser(row, { explicitChoice = false } = {}) {
+    const handle = normalizeHandle(row?.handle);
     if (!handle) return;
-    const xUserId = String(user?.x_user_id ?? "").trim();
-    const activeRow = accounts.find((account) => {
-      const accountId = String(account?.x_user_id ?? "").trim();
-      return (xUserId && accountId === xUserId) || normalizeHandle(account?.handle) === handle;
-    });
-    const rawCurrentStance = activeRow?.stance ?? activeRow?.position ?? user?.stance ?? "";
-    const currentStance = rawCurrentStance ? normalizedStance(rawCurrentStance) : "";
+    const currentStance = getAccountStanceValue(row, labels);
     const baseNoSlash = getBase().replace(/\/$/, "");
     setManualEditTarget({
-      ...user,
-      ...(activeRow || {}),
+      ...row,
       handle,
-      x_user_id: xUserId || activeRow?.x_user_id || null,
+      x_user_id: String(row?.x_user_id ?? "").trim() || null,
       currentStance,
-      avatarSrc: resolveAvatarUrlForAccount(activeRow || user, baseNoSlash, missingAvatarSrcUrl()),
+      avatarSrc: resolveAvatarUrlForAccount(row, baseNoSlash, missingAvatarSrcUrl()),
       allowAbsentFromGalaxy: true,
+      proposalId: activeProposalId,
     });
-    setManualEditChoice(currentStance || "neutral");
+    setManualEditChoice(explicitChoice ? null : currentStance);
     setManualEditError("");
-    setManualUserPickerOpen(false);
+    closeManualUserPicker();
   }
+
+  /** Add by @handle: reuse this galaxy's identity if present, else the server resolves/creates it. */
+  function continueManualAdd(e) {
+    e?.preventDefault?.();
+    const parsed = parseXHandleInput(manualAddInput);
+    if (!parsed.ok) {
+      setManualAddError(
+        parsed.reason === "blank" ? "Enter an X handle." : "Enter a valid X handle: 1–15 letters, numbers or _."
+      );
+      return;
+    }
+    if (normalizeHandle(me?.handle) === parsed.handle) {
+      setManualAddError("Use “Choose your position” for your own account.");
+      return;
+    }
+    const inGalaxy = findRosterAccount(accounts, parsed.handle);
+    if (inGalaxy) {
+      selectManualUser(inGalaxy, { explicitChoice: true });
+      return;
+    }
+    setManualEditTarget({
+      handle: parsed.handle,
+      x_user_id: null,
+      currentStance: "",
+      followers_count: null,
+      avatarSrc: missingAvatarSrcUrl(),
+      allowAbsentFromGalaxy: true,
+      isManualAdd: true,
+      proposalId: activeProposalId,
+    });
+    setManualEditChoice(null);
+    setManualEditError("");
+    closeManualUserPicker();
+  }
+
+  useEffect(() => {
+    if (!manualUserPickerOpen && !manualEditOpen) return undefined;
+    function onKeyDown(e) {
+      if (e.key !== "Escape" || manualEditBusy) return;
+      setManualUserPickerFor(null);
+      setManualEditTarget(null);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [manualUserPickerOpen, manualEditOpen, manualEditBusy]);
 
   function openOwnStanceChoice() {
     if (!canManageOwnExplanation) return;
@@ -2564,6 +2627,15 @@ export default function App() {
 
   async function saveManualStanceEdit() {
     if (!isPrivilegedEditor || !manualEditTarget || manualEditBusy) return;
+    if (!manualEditChoice) {
+      setManualEditError("Choose a position first.");
+      return;
+    }
+    const proposalAtSubmit = manualEditTarget.proposalId || activeProposalId;
+    if (proposalAtSubmit !== activeProposalId) {
+      setManualEditTarget(null);
+      return;
+    }
     setManualEditBusy(true);
     setManualEditError("");
     try {
@@ -2575,21 +2647,28 @@ export default function App() {
           handle: manualEditTarget.handle,
           x_user_id: manualEditTarget.x_user_id || null,
           stance: manualEditChoice,
-          proposal: activeProposalId,
+          proposal: proposalAtSubmit,
         }),
       });
       if (!res.ok) {
-        let msg = `Failed (${res.status})`;
+        let code = "";
         try {
           const errData = await res.json();
-          if (errData?.error) msg = String(errData.error);
+          code = errData?.error || "";
         } catch {
           // ignore parse errors
         }
-        throw new Error(msg);
+        throw new Error(adminStanceErrorMessage(res.status, code));
       }
       const data = await res.json();
+      // Saved for proposalAtSubmit. If the visitor switched question meanwhile, do
+      // not apply it to the galaxy now on screen.
+      if (activeProposalRef.current?.id && activeProposalRef.current.id !== proposalAtSubmit) {
+        setManualEditTarget(null);
+        return;
+      }
       const targetHandleNorm = normalizeHandle(data?.handle || manualEditTarget.handle);
+      // The server stores exactly the requested stance for proposalAtSubmit (and echoes it).
       const next = normalizedStance(data?.stance || manualEditChoice);
       setLabels((prev) => ({ ...prev, [targetHandleNorm]: next }));
       setAccounts((prev) => {
@@ -2604,7 +2683,6 @@ export default function App() {
         return [
           ...updated,
           {
-            ...manualEditTarget,
             ...data,
             handle: targetHandleNorm,
             stance: next,
@@ -6602,6 +6680,7 @@ export default function App() {
       const baseNoSlash = base.replace(/\/$/, "");
       const missingSrc = canonicalAvatarSrc(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
       setManualEditTarget({
+        proposalId: activeProposalId,
         handle: targetHandle || n.handle,
         x_user_id: String(account?.x_user_id ?? "").trim(),
         followers_count: Number(account?.followers_count ?? n.followers ?? 0) || 0,
@@ -6779,7 +6858,7 @@ export default function App() {
 
   const brandTitle = (
     <div className="appHeader__brand" style={styles.brandWrap}>
-      <img src={`${getBase()}/favicon.svg`} width="26" height="26" alt="" aria-hidden="true" style={{ flexShrink: 0 }} />
+      <img src={`${getBase()}/favicon.svg`} width="20" height="20" alt="" aria-hidden="true" style={{ flexShrink: 0 }} />
       <div className="appHeader__brandText" style={styles.title}>Consensus Health</div>
     </div>
   );
@@ -7016,22 +7095,6 @@ export default function App() {
           ) : null}
         </div>
         <div className="appHeader__controls" style={styles.controls}>
-          {!showOverview ? (
-            <button
-              type="button"
-              className={`explanationToggle${explanationsOnly ? " is-on" : ""}`}
-              aria-pressed={explanationsOnly}
-              onClick={() => setExplanationsOnly((v) => !v)}
-              title="Show only accounts that explain their stance"
-            >
-              <svg className="explanationToggle__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-                <circle cx="10" cy="10" r="10" fill="#0b1220" />
-                <path d="M5 5.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H9.4L6.6 16l.5-2.5H5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z" fill="#fff" />
-                <path d="M6.8 8.2h6.4M6.8 10.8h4.6" stroke="#0b1220" strokeWidth="1.4" strokeLinecap="round" />
-              </svg>
-              <span>With explanations</span>
-            </button>
-          ) : null}
           <div style={styles.accountBar}>
           <div ref={adminOptionsRef} style={styles.optionsWrap}>
             <button
@@ -7047,6 +7110,18 @@ export default function App() {
             </button>
             {adminOptionsOpen && (
               <div style={styles.optionsMenu}>
+                {!showOverview ? (
+                  <label style={styles.optionsItem}>
+                    <input
+                      type="checkbox"
+                      checked={explanationsOnly}
+                      onChange={(e) => setExplanationsOnly(e.target.checked)}
+                      aria-label="With explanations"
+                    />
+                    <span>With explanations</span>
+                    <span style={styles.optionsState}>{explanationsOnly ? "ON" : "OFF"}</span>
+                  </label>
+                ) : null}
                 <label style={styles.optionsItem}>
                   <input
                     type="checkbox"
@@ -7077,13 +7152,6 @@ export default function App() {
                       <span>Edit positions on graph</span>
                       <span style={styles.optionsState}>{manualEditMode ? "ON" : "OFF"}</span>
                     </label>
-                    <button
-                      type="button"
-                      className="optionsMenuAction"
-                      onClick={openManualUserPicker}
-                    >
-                      <span>Set user position…</span>
-                    </button>
                   </>
                 ) : null}
                 <label style={styles.optionsItem}>
@@ -7286,6 +7354,16 @@ export default function App() {
                   <div style={styles.profileMenu} role="menu" aria-label="Account">
                     <div style={styles.profileMenuHandle}>@{me.handle}</div>
                     <div style={styles.optionsDivider} role="separator" />
+                    {isPrivilegedEditor && !showOverview ? (
+                      <button
+                        type="button"
+                        className="optionsMenuAction"
+                        role="menuitem"
+                        onClick={openManualUserPicker}
+                      >
+                        <span>Set user position…</span>
+                      </button>
+                    ) : null}
                     {SELF_SERVICE_ACCOUNT_DELETION_ENABLED ? (
                       <button
                         type="button"
@@ -7777,52 +7855,148 @@ export default function App() {
           }}
         />
       ) : null}
-      {manualUserPickerOpen && isPrivilegedEditor ? (
-        <div style={styles.modalBackdrop} onClick={() => setManualUserPickerOpen(false)}>
-          <div style={{ ...styles.manualEditCard, width: "min(440px, calc(100vw - 32px))" }} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.manualEditTitle}>
+      {manualUserPickerOpen ? (
+        <div style={styles.modalBackdrop} onClick={closeManualUserPicker}>
+          <div
+            style={{ ...styles.manualEditCard, width: "min(440px, calc(100vw - 32px))" }}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manualPickerTitle"
+            data-testid="manual-user-picker"
+          >
+            <div id="manualPickerTitle" style={styles.manualEditTitle}>
               Set user position · {activeProposal?.title || "proposal"}
             </div>
-            <input
-              className="appInput"
-              style={{ ...styles.search, width: "100%" }}
-              autoFocus
-              placeholder="Search @handle or name…"
-              value={manualUserQuery}
-              onChange={(e) => setManualUserQuery(e.target.value)}
-            />
-            <div style={styles.manualUserPickerList}>
-              {adminUserDirectoryLoading ? (
-                <div style={styles.manualUserPickerStatus}>Loading users…</div>
-              ) : manualUserPickerResults.length ? (
-                manualUserPickerResults.map((user) => {
-                  const handle = normalizeHandle(user?.handle);
-                  return (
-                    <button
-                      key={String(user?.x_user_id || handle)}
-                      type="button"
-                      className="optionsMenuAction"
-                      style={styles.manualUserPickerRow}
-                      onClick={() => selectManualUser(user)}
-                    >
-                      <span style={{ fontWeight: 850 }}>@{handle}</span>
-                      <span style={styles.manualUserPickerName}>{String(user?.name || "")}</span>
-                    </button>
-                  );
-                })
-              ) : (
-                <div style={styles.manualUserPickerStatus}>No matching users.</div>
-              )}
+            <div className="manualPickerTabs" role="tablist" aria-label="Choose how to pick a user">
+              {[
+                ["existing", "Existing users in this galaxy"],
+                ["add", "Add user"],
+              ].map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  id={`manualPickerTab-${mode}`}
+                  aria-selected={manualPickerMode === mode}
+                  aria-controls={`manualPickerPanel-${mode}`}
+                  className={`manualPickerTab${manualPickerMode === mode ? " is-active" : ""}`}
+                  onClick={() => {
+                    setManualPickerMode(mode);
+                    setManualAddError("");
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <button type="button" className="toolbarBtn" onClick={() => setManualUserPickerOpen(false)}>
+            {manualPickerMode === "existing" ? (
+              <div role="tabpanel" id="manualPickerPanel-existing" aria-labelledby="manualPickerTab-existing">
+                <input
+                  className="appInput"
+                  style={{ ...styles.search, width: "100%" }}
+                  autoFocus
+                  aria-label="Search users in this galaxy"
+                  placeholder="Search @handle or name…"
+                  value={manualUserQuery}
+                  onChange={(e) => setManualUserQuery(e.target.value)}
+                />
+                <div style={styles.manualUserPickerList} aria-live="polite">
+                  {loading ? (
+                    <div style={styles.manualUserPickerStatus}>Loading this galaxy’s users…</div>
+                  ) : err ? (
+                    <div style={styles.manualUserPickerStatus}>
+                      Couldn’t load this galaxy’s users. Close and try again, or use Add user.
+                    </div>
+                  ) : manualUserPickerResults.length ? (
+                    manualUserPickerResults.map((row) => {
+                      const handle = normalizeHandle(row?.handle);
+                      const stance = getAccountStanceValue(row, labels);
+                      return (
+                        <button
+                          key={String(row?.x_user_id || handle)}
+                          type="button"
+                          className="optionsMenuAction"
+                          style={styles.manualUserPickerRow}
+                          onClick={() => selectManualUser(row)}
+                        >
+                          <span style={{ fontWeight: 850 }}>@{handle}</span>
+                          <span style={styles.manualUserPickerName}>
+                            {[String(row?.name || ""), stanceLabel(activeProposal, stance) || stance]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </button>
+                      );
+                    })
+                  ) : manualUserQuery.trim() ? (
+                    <div style={styles.manualUserPickerStatus}>
+                      No one in this galaxy matches “{manualUserQuery.trim()}”. Use Add user to add them.
+                    </div>
+                  ) : (
+                    <div style={styles.manualUserPickerStatus}>
+                      No other users have a position on this question yet. Use Add user to add one.
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <form
+                role="tabpanel"
+                id="manualPickerPanel-add"
+                aria-labelledby="manualPickerTab-add"
+                onSubmit={continueManualAdd}
+                noValidate
+              >
+                <label style={styles.manualAddLabel} htmlFor="manualAddHandle">
+                  X handle
+                </label>
+                <input
+                  id="manualAddHandle"
+                  className="appInput"
+                  style={{ ...styles.search, width: "100%" }}
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="@handle"
+                  value={manualAddInput}
+                  aria-invalid={Boolean(manualAddError)}
+                  aria-describedby="manualAddHelp"
+                  onChange={(e) => {
+                    setManualAddInput(e.target.value);
+                    setManualAddError("");
+                  }}
+                />
+                {manualAddError ? (
+                  <div role="alert" style={styles.manualEditErr}>
+                    {manualAddError}
+                  </div>
+                ) : null}
+                <p id="manualAddHelp" style={styles.manualAddHelp}>
+                  Adds an admin-entered position for this question only. Existing site accounts keep their profile.
+                  A handle not yet on the site appears with a placeholder avatar until profile data exists.
+                </p>
+                <button type="submit" className="toolbarBtn">
+                  Choose position…
+                </button>
+              </form>
+            )}
+            <button type="button" className="toolbarBtn" onClick={closeManualUserPicker}>
               Cancel
             </button>
           </div>
         </div>
       ) : null}
-      {isPrivilegedEditor && manualEditTarget && (
-        <div style={styles.modalBackdrop} onClick={() => setManualEditTarget(null)}>
-          <div style={styles.manualEditCard} onClick={(e) => e.stopPropagation()}>
+      {manualEditOpen && (
+        <div style={styles.modalBackdrop} onClick={() => (manualEditBusy ? null : setManualEditTarget(null))}>
+          <div
+            style={styles.manualEditCard}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Set user position"
+            data-testid="manual-edit-dialog"
+          >
             <div style={styles.manualEditTitle}>
               {manualEditTargetIsSelf ? "Choose your position" : "Set user position"} · {activeProposal?.title || "proposal"}
             </div>
@@ -7841,8 +8015,17 @@ export default function App() {
               />
               <div style={{ minWidth: 0 }}>
                 <div style={styles.manualEditHandle}>@{manualEditTarget.handle}</div>
-                <div style={styles.manualEditMeta}>Current: {manualEditTarget.currentStance || "Not set"}</div>
-                <div style={styles.manualEditMeta}>Followers: {formatNum(manualEditTarget.followers_count || 0)}</div>
+                <div style={styles.manualEditMeta}>
+                  Current: {manualEditTarget.currentStance
+                    ? stanceLabel(activeProposal, manualEditTarget.currentStance) || manualEditTarget.currentStance
+                    : "Not set for this question"}
+                </div>
+                <div style={styles.manualEditMeta}>
+                  Followers:{" "}
+                  {knownFollowers(manualEditTarget.followers_count) == null
+                    ? "unknown"
+                    : formatNum(knownFollowers(manualEditTarget.followers_count))}
+                </div>
               </div>
             </div>
             <div style={styles.manualEditChoices}>
@@ -7859,21 +8042,37 @@ export default function App() {
                   }}
                   onClick={() => setManualEditChoice(stanceKey)}
                   disabled={manualEditBusy}
+                  aria-pressed={manualEditChoice === stanceKey}
                 >
                   {stanceLabels(activeProposal)[stanceKey]}
                 </button>
               ))}
             </div>
-            {manualEditError ? <div style={styles.manualEditErr}>{manualEditError}</div> : null}
+            {manualEditTarget.isManualAdd ? (
+              <p style={styles.manualAddHelp} data-testid="manual-add-note">
+                Admin-entered position for this question — not a self-reported answer. If @{manualEditTarget.handle}{" "}
+                isn’t on the site yet, they appear with a placeholder avatar until profile data exists.
+              </p>
+            ) : null}
+            {manualEditError ? (
+              <div role="alert" style={styles.manualEditErr}>
+                {manualEditError}
+              </div>
+            ) : null}
             <div style={styles.manualEditFooter}>
               <button style={styles.btn} onClick={() => setManualEditTarget(null)} disabled={manualEditBusy}>
                 Cancel
               </button>
-              <button style={styles.btn} onClick={saveManualStanceEdit} disabled={manualEditBusy}>
-                {manualEditBusy ? "Saving..." : "Save"}
+              <button
+                style={styles.btn}
+                onClick={saveManualStanceEdit}
+                disabled={manualEditBusy || !manualEditChoice}
+                aria-busy={manualEditBusy}
+              >
+                {manualEditBusy ? "Saving..." : manualEditError ? "Try again" : "Save"}
               </button>
             </div>
-            {!manualEditTargetIsSelf ? (
+            {!manualEditTargetIsSelf && !manualEditTarget.isManualAdd ? (
               <button
                 style={styles.manualEditRemoveBtn}
                 onClick={removeManualEditUser}
@@ -8577,6 +8776,19 @@ const styles = {
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
     color: "rgba(226,232,240,0.68)",
+  },
+  manualAddLabel: {
+    display: "block",
+    fontSize: 12,
+    fontWeight: 700,
+    color: "#cbd5e1",
+    margin: "4px 0 6px",
+  },
+  manualAddHelp: {
+    fontSize: 12,
+    lineHeight: 1.45,
+    color: "rgba(226,232,240,0.78)",
+    margin: "8px 0",
   },
   manualUserPickerStatus: {
     padding: "18px 10px",

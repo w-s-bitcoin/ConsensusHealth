@@ -92,10 +92,25 @@ export function buildE2EMockHandle(e2eUserKey: string): string {
  * Map e2e_user → mock X identity. When key is null, fall back to env defaults
  * (X_OAUTH_MOCK_USER_ID / HANDLE / NAME).
  */
+/**
+ * Reserved e2e_user key for real-browser tests of the privileged admin tools.
+ * Resolves to the privileged handle ONLY in strict E2E mode (NODE_ENV=test +
+ * CONSENSUSHEALTH_E2E + X_OAUTH_MOCK); otherwise it is an ordinary mock key.
+ */
+export const E2E_PRIVILEGED_ADMIN_KEY = "privileged_admin";
+const PRIVILEGED_ADMIN_HANDLE = "zndtoshi";
+
 export function resolveE2EMockIdentity(
   e2eUserKey: string | null,
   env: NodeJS.ProcessEnv = process.env
 ): E2EMockIdentity {
+  if (e2eUserKey === E2E_PRIVILEGED_ADMIN_KEY && isConsensusHealthE2E(env)) {
+    return {
+      id: deterministicMockUserId(e2eUserKey),
+      handle: PRIVILEGED_ADMIN_HANDLE,
+      name: "E2E Privileged Admin",
+    };
+  }
   if (!e2eUserKey) {
     return {
       id: String(env.X_OAUTH_MOCK_USER_ID || "9000000000000000001").trim(),

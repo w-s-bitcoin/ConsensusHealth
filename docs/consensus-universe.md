@@ -58,6 +58,13 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 - Seed accounts are associated with BIP110 at the **query layer** via a clearly scoped `UNION` for graph/CSV.
 - Seeds are **not** copied into BIP54/BIP448/BIP460 or any topic, and do not create duplicate `community_users` rows. Topics always start empty.
 
+## Admin-entered positions
+
+- The privileged editor sets a position for one question at a time through `POST /api/admin/stance` (explicit `proposal`). It writes the canonical `user_proposal_stances` row plus a `changed_by = 'admin'` history row for that question only; the BIP110 legacy mirrors are updated only when the question is BIP110. Other questions' stances are untouched.
+- The target is resolved to an existing `community_users` row by X user id, then by handle; otherwise a `manual:<handle>` identity is created with no name, avatar or follower count (profile data is never fabricated). Existing profile fields are preserved.
+- **Tombstone guard:** before any identity, stance or history write, the request is rejected with `409 identity_privacy_deleted` if any supplied or resolved handle / X user id matches `privacy_suppressions` (account deleted for privacy), or `409 identity_removed` if it matches `removed_community_users` (moderation removal). The transaction is rolled back; tombstones and removal rows are never modified by this path. An account owner's own sign-in / re-registration path is unchanged.
+- Final-locked questions still reject admin writes (`409 proposal_stances_frozen`), and non-privileged sessions get `403`.
+
 ## Adding another proposal
 
 1. Add a seed entry in `server/src/proposalCatalog.ts` (`PROPOSAL_SEEDS`) with `adminOnly`, `themeKey`, copy, and display order. For a non-BIP topic set `bipNumber: null` and use a slug id.

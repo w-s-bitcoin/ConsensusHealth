@@ -178,6 +178,8 @@ function makeApp(opts: {
     getProposalById: (id) => getProposalById(id),
     isFinalProposalStatus,
     pool: opts.pool as never,
+    // No tombstoned/removed identities in this fixture.
+    findBlockedAdminTarget: async () => null,
     upsertStanceWithHistory: async (_client, args) => {
       opts.pool._stances.set(`${args.xUserId}:${args.proposalId}`, {
         x_user_id: args.xUserId,

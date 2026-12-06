@@ -177,7 +177,25 @@ function protrusionPoint(c: Circle, av: Rect[]) {
   return null;
 }
 
-const toggle = (page: Page) => page.getByRole("button", { name: "With explanations" });
+/** "With explanations" is a checkbox inside Options (opened on demand). */
+const explCheckbox = (page: Page) => page.getByRole("checkbox", { name: "With explanations" });
+async function setExplanations(page: Page, on: boolean) {
+  const opts = page.getByRole("button", { name: "Options" });
+  if (!(await explCheckbox(page).isVisible())) await opts.click();
+  if ((await explCheckbox(page).isChecked()) !== on) await explCheckbox(page).click();
+  await expect(explCheckbox(page)).toBeChecked({ checked: on });
+  await expect(explCheckbox(page).locator("xpath=..")).toContainText(on ? "ON" : "OFF");
+  await opts.click();
+  await expect(explCheckbox(page)).toBeHidden();
+}
+async function flipExplanationsRapidly(page: Page, times: number) {
+  const opts = page.getByRole("button", { name: "Options" });
+  await opts.click();
+  for (let i = 0; i < times; i++) await explCheckbox(page).click();
+  const on = await explCheckbox(page).isChecked();
+  await opts.click();
+  return on;
+}
 const avatarList = (page: Page) => page.getByRole("listbox", { name: /^Avatars in / });
 const optionNames = async (page: Page) =>
   (await avatarList(page).getByRole("option").allTextContents()).map((t) => t.trim());
@@ -222,8 +240,10 @@ for (const vp of [
       await openGalaxy(page);
 
       // Default off; full roster with accurate accessible names.
-      await expect(toggle(page)).toBeVisible();
-      await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator(".explanationToggle")).toHaveCount(0); // no standalone header chip
+      await page.getByRole("button", { name: "Options" }).click();
+      await expect(explCheckbox(page)).not.toBeChecked();
+      await page.getByRole("button", { name: "Options" }).click();
       const fullAll = await optionNames(page);
       const full = fullAll.filter((n) => n.startsWith("@fexp_"));
       expect(full.length).toBe(SEEDS.length);
@@ -242,8 +262,7 @@ for (const vp of [
       await page.screenshot({ path: testInfo.outputPath(`badges-default-${vp.name}.png`) });
 
       // On: only accounts explained for THIS question (other-question explanation excluded).
-      await toggle(page).click();
-      await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+      await setExplanations(page, true);
       await expect.poll(async () => (await fixtureNames(page)).map(handleOf).sort()).toEqual([...EXPLAINED].sort());
       for (const n of await optionNames(page)) expect(n).toContain("Has stance explanation");
       expect(await statsText(page), "stance totals use every response, not the explanation subset").toBe(totalsOff);
@@ -278,13 +297,11 @@ for (const vp of [
       await expect(card.locator(".selectedUserCard__explanation")).toBeVisible();
 
       // Off restores the full roster; quick toggles end consistent.
-      await toggle(page).click();
-      await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
+      await setExplanations(page, false);
       await expect.poll(async () => (await optionNames(page)).length).toBe(fullAll.length);
-      for (let i = 0; i < 5; i++) await toggle(page).click();
-      await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+      expect(await flipExplanationsRapidly(page, 5), "odd number of rapid flips ends ON").toBe(true);
       await expect.poll(async () => (await fixtureNames(page)).map(handleOf).sort()).toEqual([...EXPLAINED].sort());
-      await toggle(page).click();
+      await setExplanations(page, false);
       await expect.poll(async () => (await optionNames(page)).length).toBe(fullAll.length);
 
       // Zoomed out (dense): badges may hide but never collide; filter still finds them all.
@@ -294,9 +311,9 @@ for (const vp of [
       s = await settled(page);
       expectBadgeGeometry(s, "zoomed out");
       await page.screenshot({ path: testInfo.outputPath(`badges-zoomed-out-${vp.name}.png`) });
-      await toggle(page).click();
+      await setExplanations(page, true);
       await expect.poll(async () => (await fixtureNames(page)).map(handleOf).sort()).toEqual([...EXPLAINED].sort());
-      await toggle(page).click();
+      await setExplanations(page, false);
 
       // Zoomed in: badges stay 14–17 px (screen space), still clean.
       await openGalaxy(page);
@@ -319,19 +336,19 @@ for (const vp of [
       await maxYear.press("Home");
       await page.getByRole("button", { name: "Options" }).click();
       await expect.poll(async () => (await fixtureNames(page)).map(handleOf)).toEqual(["fexp_y2006"]);
-      await toggle(page).click();
+      await setExplanations(page, true);
       const empty = page.getByTestId("explanations-empty");
       await expect(empty).toBeVisible();
       await expect(empty).toContainText("1 response is hidden");
       await expect(page.locator(".galaxyEmptyState__msg", { hasText: "Be the first" })).toHaveCount(0);
-      await toggle(page).click();
+      await setExplanations(page, false);
       await expect(empty).toBeHidden();
       await expect.poll(async () => (await fixtureNames(page)).map(handleOf)).toEqual(["fexp_y2006"]);
 
       // On the other question, fexp_otherq IS explained.
       await openGalaxy(page, "/bip/448").catch(() => undefined);
       await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible();
-      await toggle(page).click();
+      await setExplanations(page, true);
       await expect
         .poll(async () => (await fixtureNames(page)).map(handleOf))
         .toEqual(["fexp_otherq"]);
@@ -366,14 +383,20 @@ test.describe("keyboard and partial explanations (desktop)", () => {
 
     // Toggle by keyboard.
     await page.locator("body").click({ position: { x: 5, y: 5 } }).catch(() => undefined);
-    await tabTo(page, () => toggle(page).evaluate((el) => el === document.activeElement), "the toggle");
+    const optionsBtn = page.getByRole("button", { name: "Options" });
+    await tabTo(page, () => optionsBtn.evaluate((el) => el === document.activeElement), "Options");
+    await page.keyboard.press("Enter");
+    await tabTo(page, () => explCheckbox(page).evaluate((el) => el === document.activeElement), "the checkbox");
     await page.keyboard.press("Space");
-    await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(explCheckbox(page)).toBeChecked();
     await expect
       .poll(async () => (await fixtureNames(page)).map(handleOf).sort())
       .toEqual([...EXPLAINED, "fexp_textmock"].sort());
-    await page.keyboard.press("Enter");
-    await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
+    await page.keyboard.press("Space");
+    await expect(explCheckbox(page)).not.toBeChecked();
+    await optionsBtn.focus();
+    await page.keyboard.press("Enter"); // close Options by keyboard
+    await expect(explCheckbox(page)).toBeHidden();
 
     // Reach the avatar list by Tab; focus is visible (hint chip + canvas ring).
     await tabTo(page, () => avatarList(page).evaluate((el) => el === document.activeElement), "the avatar list");
@@ -464,13 +487,12 @@ async function expectHeaderClear(page: Page, label: string) {
       pick("search", ".appHeader__search"),
       pick("title", ".galaxyHeaderNav__titleRow"),
       pick("description", ".galaxyHeaderNav__description"),
-      pick("toggle", ".explanationToggle"),
       pick("account", ".appHeader__controls > div:last-child"),
     ].filter(Boolean) as { name: string; l: number; r: number; t: number; b: number }[];
   });
   const width = page.viewportSize()!.width;
   expect(boxes.map((b) => b.name), `${label}: header parts present`).toEqual(
-    expect.arrayContaining(["brand", "title", "description", "toggle", "account"])
+    expect.arrayContaining(["brand", "title", "description", "account"])
   );
   for (const b of boxes) {
     expect(b.l, `${label}: ${b.name} on screen`).toBeGreaterThanOrEqual(-0.5);
@@ -485,7 +507,7 @@ async function expectHeaderClear(page: Page, label: string) {
     }
 }
 
-test.describe("header with the explanations toggle", () => {
+test.describe("header layout", () => {
   const WIDTHS = [320, 390, 600, 721, 800, 900, 1000, 1100, 1299, 1300, 1440, 1906];
 
   test("no overlaps at any width, signed out", async ({ page }, testInfo) => {
@@ -499,6 +521,11 @@ test.describe("header with the explanations toggle", () => {
       }
     }
     await page.goto("/bip/54");
+    for (const w of [1440, 390]) {
+      await page.setViewportSize({ width: w, height: 900 });
+      const logo = (await page.locator(".appHeader__brand img").boundingBox())!;
+      expect([Math.round(logo.width), Math.round(logo.height)], `logo @${w}`).toEqual([20, 20]);
+    }
     await page.setViewportSize({ width: 900, height: 900 });
     await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("header-900-signed-out.png") });

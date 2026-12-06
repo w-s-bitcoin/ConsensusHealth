@@ -5,6 +5,7 @@
 import type { Request, Response, NextFunction } from "express";
 import type { Pool, PoolClient } from "pg";
 import type { StanceValue } from "./stanceHistory.js";
+import type { AdminTargetBlock } from "./adminTargetGuard.js";
 
 export type AdminStanceHandlerDeps = {
   getSessionUser: (req: Request) => { x_user_id: string; handle: string } | null;
@@ -18,6 +19,11 @@ export type AdminStanceHandlerDeps = {
   getProposalById: (id: string) => { status?: string } | null | undefined;
   isFinalProposalStatus: (status: unknown) => boolean;
   pool: Pool;
+  /** Privacy-deleted / moderation-removed identities may not be written (see adminTargetGuard). */
+  findBlockedAdminTarget: (
+    client: PoolClient,
+    target: { handles: unknown[]; xUserIds: unknown[] }
+  ) => Promise<AdminTargetBlock | null>;
   upsertStanceWithHistory: (
     client: PoolClient,
     args: {
@@ -102,6 +108,27 @@ export function createAdminStanceHandler(deps: AdminStanceHandlerDeps) {
         const resolvedXUserId = String(
           existingRow?.x_user_id ?? (reqXUserId || `manual:${resolvedHandle}`)
         ).trim();
+
+        // Before ANY identity/stance/history mutation.
+        const blocked = await deps.findBlockedAdminTarget(client, {
+          handles: [reqHandle, resolvedHandle, existingRow?.handle],
+          xUserIds: [reqXUserId, resolvedXUserId, existingRow?.x_user_id],
+        });
+        if (blocked) {
+          await client.query("ROLLBACK");
+          res.status(409).json(
+            blocked === "privacy_deleted"
+              ? {
+                  error: "identity_privacy_deleted",
+                  message: "This account was deleted for privacy and cannot be re-added by an admin.",
+                }
+              : {
+                  error: "identity_removed",
+                  message: "This account was removed from the website and cannot be written here.",
+                }
+          );
+          return;
+        }
 
         const result = await deps.upsertStanceWithHistory(client, {
           xUserId: resolvedXUserId,

@@ -276,8 +276,8 @@ button:focus-visible {
   text-decoration: underline;
 }
 
-/* One-row header only where brand, centred title/description and controls (incl.
-   the "With explanations" toggle) fit side by side; below that use the two-row grid. */
+/* One-row header only where brand, centred title/description and controls fit
+   side by side; below that use the two-row grid. */
 @media (min-width: 1300px) {
   .appHeader {
     justify-content: flex-start !important;
@@ -3634,53 +3634,6 @@ html[data-browser="firefox"] .stanceGlow {
   }
 }
 
-/* "With explanations" roster filter: its own chip beside the account/Options bar. */
-.explanationToggle {
-  appearance: none;
-  -webkit-appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 36px;
-  box-sizing: border-box;
-  padding: 0 12px 0 9px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(17, 24, 39, 0.72);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  color: #e2e8f0;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.explanationToggle:hover {
-  border-color: rgba(255, 255, 255, 0.32);
-}
-
-.explanationToggle:focus-visible {
-  outline: 2px solid #facc15;
-  outline-offset: 2px;
-}
-
-.explanationToggle.is-on {
-  border-color: rgba(255, 255, 255, 0.85);
-  background: rgba(248, 250, 252, 0.16);
-  color: #ffffff;
-}
-
-.explanationToggle__icon {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  border-radius: 50%;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
-}
-
 /* Keyboard avatar list: focusable but visually off-canvas; focus is drawn on the canvas. */
 .avatarKeyboardNav {
   position: absolute;
@@ -3702,10 +3655,6 @@ html[data-browser="firefox"] .stanceGlow {
     justify-content: flex-end !important;
   }
 
-  .explanationToggle {
-    height: 34px;
-    padding: 0 10px 0 8px;
-  }
 }
 
 .avatarKeyboardNav__hint {
@@ -3745,4 +3694,36 @@ html[data-browser="firefox"] .stanceGlow {
 
 .avatarKeyboardNav__hint[data-offscreen="1"] .avatarKeyboardNav__hintOff {
   display: block;
+}
+
+/* Admin "Set user position" picker: two modes. */
+.manualPickerTabs {
+  display: flex;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+
+.manualPickerTab {
+  flex: 1;
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.6);
+  color: #cbd5e1;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 8px;
+  cursor: pointer;
+}
+
+.manualPickerTab.is-active {
+  border-color: rgba(255, 255, 255, 0.7);
+  background: rgba(248, 250, 252, 0.14);
+  color: #fff;
+}
+
+.manualPickerTab:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 2px;
 }

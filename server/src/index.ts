@@ -59,6 +59,7 @@ import {
 } from "./stanceExplanations.js";
 import { createStanceExplanationHandlers } from "./stanceExplanationHandlers.js";
 import { createAdminStanceHandler } from "./adminStanceHandlers.js";
+import { findBlockedAdminTarget } from "./adminTargetGuard.js";
 import { assertProductionEnv } from "./security/envValidation.js";
 import {
   assertNoTestSwitchesInProduction,
@@ -1965,6 +1966,7 @@ app.post(
     getProposalById,
     isFinalProposalStatus,
     pool,
+    findBlockedAdminTarget,
     upsertStanceWithHistory,
   })
 );

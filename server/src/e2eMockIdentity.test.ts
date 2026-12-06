@@ -167,3 +167,27 @@ test("E2E oEmbed stub short-circuits when flags set", async () => {
     else process.env.NODE_ENV = prevNode;
   }
 });
+
+test("reserved admin key resolves to the privileged handle ONLY in strict E2E mode", async () => {
+  const { E2E_PRIVILEGED_ADMIN_KEY } = await import("./e2eMockIdentity.js");
+  const strict = { NODE_ENV: "test", CONSENSUSHEALTH_E2E: "1", X_OAUTH_MOCK: "1" };
+  assert.equal(resolveE2EMockIdentity(E2E_PRIVILEGED_ADMIN_KEY, strict).handle, "zndtoshi");
+  const negatives: Record<string, Record<string, string>> = {
+    production: { ...strict, NODE_ENV: "production" },
+    development: { ...strict, NODE_ENV: "development" },
+    "missing NODE_ENV": { CONSENSUSHEALTH_E2E: "1", X_OAUTH_MOCK: "1" },
+    "missing CONSENSUSHEALTH_E2E": { NODE_ENV: "test", X_OAUTH_MOCK: "1" },
+    "missing X_OAUTH_MOCK": { NODE_ENV: "test", CONSENSUSHEALTH_E2E: "1" },
+    "disabled X_OAUTH_MOCK": { ...strict, X_OAUTH_MOCK: "0" },
+  };
+  for (const [name, env] of Object.entries(negatives)) {
+    const id = resolveE2EMockIdentity(E2E_PRIVILEGED_ADMIN_KEY, env);
+    assert.notEqual(id.handle, "zndtoshi", name);
+    assert.equal(id.handle, buildE2EMockHandle(E2E_PRIVILEGED_ADMIN_KEY), name);
+  }
+  // Ordinary keys and the env fallback are unchanged in strict mode.
+  for (const key of CURRENT_E2E_KEYS) {
+    assert.equal(resolveE2EMockIdentity(key, strict).handle, buildE2EMockHandle(key));
+  }
+  assert.equal(resolveE2EMockIdentity(null, { ...strict, X_OAUTH_MOCK_HANDLE: "e2e_mock_user" }).handle, "e2e_mock_user");
+});
