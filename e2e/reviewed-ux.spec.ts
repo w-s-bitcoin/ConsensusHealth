@@ -127,6 +127,33 @@ async function settled(page: Page) {
   return lastRects(page);
 }
 
+/**
+ * The destination's OWN roster is on screen — independent of fixtures other
+ * specs may have left on the same question: the accessible avatar list matches
+ * the live /api/community roster exactly (handle identity), includes every
+ * account this spec seeded there, contains none of the source question's seeds,
+ * and the canvas draws exactly that many avatars.
+ */
+async function expectOwnRoster(page: Page, proposal: string, title: string, ownPrefix: string, sourcePrefix: string) {
+  const apiHandles = await page.evaluate(async (p) => {
+    const r = await fetch(`/api/community?proposal=${p}`);
+    const j = await r.json();
+    return ((Array.isArray(j) ? j : j.accounts) as Array<{ handle: string }>).map((a) => String(a.handle).toLowerCase()).sort();
+  }, proposal);
+  const ownSeeded = SEEDS.filter((s) => s.p === proposal && s.h.startsWith(ownPrefix)).map((s) => s.h);
+  expect(ownSeeded.length).toBeGreaterThan(0);
+  for (const h of ownSeeded) expect(apiHandles, `${h} is in the live ${title} roster`).toContain(h);
+  const listbox = page.getByRole("listbox", { name: `Avatars in ${title}` });
+  await expect
+    .poll(async () => (await listbox.getByRole("option").allTextContents()).map((t) => t.split(",")[0]!.replace(/^@/, "").trim().toLowerCase()).sort(), {
+      timeout: 20_000,
+    })
+    .toEqual(apiHandles);
+  expect(apiHandles.filter((h) => h.startsWith(sourcePrefix)), "no source-question account").toEqual([]);
+  const rects = await settled(page);
+  expect(rects.length, `the canvas draws exactly the live ${title} roster`).toBe(apiHandles.length);
+}
+
 async function pickFromDropdown(page: Page, title: string | RegExp) {
   await trigger(page).click();
   const options = page.getByRole("listbox", { name: "Proposals and questions" }).getByRole("option");
@@ -175,8 +202,7 @@ test.describe("shell kept across question switches (desktop)", () => {
     expect(whileHeld.filter((f) => f.h === "BIP448" && f.img > 0), "no avatar painted under BIP448 while loading").toEqual([]);
     release();
     await expect(page.getByTestId("galaxy-loading")).toHaveCount(0, { timeout: 20_000 });
-    const rects = await settled(page);
-    expect(rects.length, "the destination's own roster").toBe(18);
+    await expectOwnRoster(page, "bip448", "BIP448", "uxr_a", "uxr_b");
     // Never a frame with avatars under any title other than source/destination.
     expect((await frames(page)).filter((f) => f.img > 0 && f.h !== "BIP460" && f.h !== "BIP448")).toEqual([]);
   });
@@ -334,8 +360,7 @@ test.describe("navigation intents cancel in-flight travel (desktop)", () => {
     await page.waitForTimeout(1200);
     await expect(header(page)).toHaveText("BIP448");
     await expect(page).toHaveURL(/\/bip\/448$/);
-    const rects = await settled(page);
-    expect(rects.length).toBe(18);
+    await expectOwnRoster(page, "bip448", "BIP448", "uxr_a", "uxr_b");
   });
 
   test("after logout the next question still loads (session settles to signed out)", async ({ page }) => {
@@ -393,10 +418,10 @@ test.describe("roster prefetch (desktop)", () => {
     // The hung prefetch times out (8 s) and a fresh request loads the roster.
     await expect.poll(() => seen, { timeout: 20_000, message: "a fresh request followed" }).toBeGreaterThanOrEqual(2);
     await expect
-      .poll(async () => (await frames(page)).some((f) => f.h === "BIP448" && f.img >= 18), { timeout: 20_000 })
+      .poll(async () => (await frames(page)).some((f) => f.h === "BIP448" && f.img > 0), { timeout: 20_000 })
       .toBe(true);
-    const rects = await settled(page);
-    expect(rects.length, "the destination roster is actually painted").toBe(18);
+    // The destination roster is actually painted — its own accounts, exactly.
+    await expectOwnRoster(page, "bip448", "BIP448", "uxr_a", "uxr_b");
   });
 });
 
@@ -509,8 +534,13 @@ test.describe("header menus, search and Escape ownership", () => {
     await page.keyboard.press("Enter");
     await expect(page.locator(".selectedUserCard")).toHaveCount(0);
     await input.fill("uxr_b1");
+    // Enter picks exactly the FIRST currently listed result (several handles match).
+    const listed = page.locator(".appHeader__searchDropdown button");
+    await expect(listed.first()).toBeVisible();
+    const first = ((await listed.first().textContent()) || "").trim();
+    expect(first).toMatch(/^@uxr_b1/);
     await page.keyboard.press("Enter");
-    await expect(page.locator(".selectedUserCard__handle")).toContainText("uxr_b1");
+    await expect(page.locator(".selectedUserCard__handle")).toHaveText(first);
     await expect(input).toHaveCount(0);
     // The toggle is the close control while open.
     await page.getByRole("button", { name: "Search @handle" }).click();
