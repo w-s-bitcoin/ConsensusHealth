@@ -605,6 +605,22 @@ function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
   }
 }
 
+// Options menu settings, remembered per browser between visits.
+const OPTIONS_PREF_KEY = "consensushealth:options:v1";
+function readStoredOptions() {
+  try {
+    const raw = window.localStorage.getItem(OPTIONS_PREF_KEY);
+    const obj = raw ? JSON.parse(raw) : null;
+    return obj && typeof obj === "object" ? obj : {};
+  } catch {
+    return {};
+  }
+}
+function storedYear(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 2006 && n <= 2100 ? Math.trunc(n) : null;
+}
+
 // Persisted graph layout so a reload shows the settled positions instantly
 // (no recompute, no fly-in animation). Keyed by a signature that captures
 // everything the layout depends on: the exact node set + each node's stance and
@@ -1272,21 +1288,31 @@ export default function App() {
   const [haloAvatarOpen, setHaloAvatarOpen] = useState(false);
   /** Three scrollable stance columns (avatars + names) instead of force graph; mutually exclusive with Plebs / equal size / manual edit. */
   const [stanceListsViewEnabled, setStanceListsViewEnabled] = useState(false);
-  const [plebsMode, setPlebsMode] = useState(false);
-  const [seedOnlyMode, setSeedOnlyMode] = useState(false);
-  const [selfReportedMode, setSelfReportedMode] = useState(false);
-  const [influencersMode, setInfluencersMode] = useState(false);
-  /** "With explanations" roster filter (session-only, default off). */
-  const [explanationsOnly, setExplanationsOnly] = useState(false);
-  const [joinDateFilterEnabled, setJoinDateFilterEnabled] = useState(false);
+  // Options are restored from the last visit (see OPTIONS_PREF_KEY).
+  const [storedOptions] = useState(readStoredOptions);
+  const storedJoinMin = storedYear(storedOptions.joinDate?.min);
+  const storedJoinMax = storedYear(storedOptions.joinDate?.max);
+  const storedJoinOn = Boolean(storedOptions.joinDate?.enabled) && storedJoinMin != null && storedJoinMax != null;
+  const [plebsMode, setPlebsMode] = useState(() => Boolean(storedOptions.plebsMode));
+  const [seedOnlyMode, setSeedOnlyMode] = useState(() => Boolean(storedOptions.seedOnlyMode));
+  const [selfReportedMode, setSelfReportedMode] = useState(
+    () => Boolean(storedOptions.selfReportedMode) && !storedOptions.seedOnlyMode
+  );
+  const [influencersMode, setInfluencersMode] = useState(
+    () => Boolean(storedOptions.influencersMode) && !storedOptions.plebsMode
+  );
+  /** "With explanations" roster filter (default off; remembered between visits). */
+  const [explanationsOnly, setExplanationsOnly] = useState(() => Boolean(storedOptions.explanationsOnly));
+  const [joinDateFilterEnabled, setJoinDateFilterEnabled] = useState(storedJoinOn);
   // Draft years drive slider UI during drag; committed years drive graph membership.
-  const [joinDateMinYear, setJoinDateMinYear] = useState(null);
-  const [joinDateMaxYear, setJoinDateMaxYear] = useState(null);
-  const [joinDateCommittedMin, setJoinDateCommittedMin] = useState(null);
-  const [joinDateCommittedMax, setJoinDateCommittedMax] = useState(null);
+  const [joinDateMinYear, setJoinDateMinYear] = useState(storedJoinOn ? storedJoinMin : null);
+  const [joinDateMaxYear, setJoinDateMaxYear] = useState(storedJoinOn ? storedJoinMax : null);
+  const [joinDateCommittedMin, setJoinDateCommittedMin] = useState(storedJoinOn ? storedJoinMin : null);
+  const [joinDateCommittedMax, setJoinDateCommittedMax] = useState(storedJoinOn ? storedJoinMax : null);
   const [joinDateBoundMin, setJoinDateBoundMin] = useState(2006);
   const [joinDateBoundMax, setJoinDateBoundMax] = useState(() => new Date().getUTCFullYear());
-  const joinDateRangeInitializedRef = useRef(false);
+  // A restored join-date range counts as initialised (bounds are fixed years).
+  const joinDateRangeInitializedRef = useRef(storedJoinOn);
   const canvasWrapPulseRef = useRef(null);
   const setCanvasWrapRef = useCallback(
     (el) => {
@@ -1296,7 +1322,41 @@ export default function App() {
     [setContainerEl]
   );
   const [filterAriaStatus, setFilterAriaStatus] = useState("");
-  const [equalAvatarSizeEnabled, setEqualAvatarSizeEnabled] = useState(false);
+  // Signed-in accounts get this from the server on load (/api/me), which keeps
+  // it in sync across devices; signed out, the last local choice is used.
+  const [equalAvatarSizeEnabled, setEqualAvatarSizeEnabled] = useState(() => Boolean(storedOptions.equalAvatarSize));
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        OPTIONS_PREF_KEY,
+        JSON.stringify({
+          explanationsOnly,
+          plebsMode,
+          influencersMode,
+          seedOnlyMode,
+          selfReportedMode,
+          equalAvatarSize: equalAvatarSizeEnabled,
+          joinDate: {
+            enabled: joinDateFilterEnabled,
+            min: joinDateCommittedMin,
+            max: joinDateCommittedMax,
+          },
+        })
+      );
+    } catch {
+      /* storage unavailable: options just reset next visit */
+    }
+  }, [
+    explanationsOnly,
+    plebsMode,
+    influencersMode,
+    seedOnlyMode,
+    selfReportedMode,
+    equalAvatarSizeEnabled,
+    joinDateFilterEnabled,
+    joinDateCommittedMin,
+    joinDateCommittedMax,
+  ]);
   const [dimOthersEnabled] = useState(false);
   const [historyPlaybackPlaying, setHistoryPlaybackPlaying] = useState(false);
   const [historyPlaybackHasFinishedOnce, setHistoryPlaybackHasFinishedOnce] = useState(false);
@@ -1526,7 +1586,9 @@ export default function App() {
       const data = await res.json();
       const authenticated = Boolean(data && data.x_user_id);
       setMe(authenticated ? { authenticated: true, ...data } : { authenticated: false });
-      setEqualAvatarSizeEnabled(authenticated ? Boolean(data?.equal_avatar_size) : false);
+      setEqualAvatarSizeEnabled(
+        authenticated ? Boolean(data?.equal_avatar_size) : Boolean(readStoredOptions().equalAvatarSize)
+      );
       if (authenticated && data?.handle) {
         const stanceForActive =
           data?.proposal_stances?.[activeProposalId] ??
@@ -1650,7 +1712,7 @@ export default function App() {
     } finally {
       clearPendingNameTheForkVote();
       setMe(null);
-      setEqualAvatarSizeEnabled(false);
+      setEqualAvatarSizeEnabled(Boolean(readStoredOptions().equalAvatarSize));
       // Settle to a known session state (normally signed out) instead of leaving
       // `me` unknown: with the shell kept, an unknown session would hold every
       // later question in "loading" because access is never ready again.

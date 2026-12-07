@@ -345,6 +345,12 @@ for (const vp of [
       await expect(empty).toBeHidden();
       await expect.poll(async () => (await fixtureNames(page)).map(handleOf)).toEqual(["fexp_y2006"]);
 
+      // Options persist between visits now: turn the join-year filter back off so the
+      // other question is judged on its explanations scope alone.
+      await page.getByRole("button", { name: "Options" }).click();
+      await page.getByRole("checkbox", { name: /^X join date/ }).uncheck();
+      await page.getByRole("button", { name: "Options" }).click();
+
       // On the other question, fexp_otherq IS explained.
       await openGalaxy(page, "/bip/448").catch(() => undefined);
       await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible();

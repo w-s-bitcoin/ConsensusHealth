@@ -262,7 +262,9 @@ test.describe("new stances on every galaxy (desktop)", () => {
     // Both shown influencer events are newer than the oldest hidden pleb event, so the
     // marker cannot advance at all (it never passes filter-hidden activity).
     expect(await marker(page, QF)).toBeNull();
-    // Filters are not persisted: the next visit animates the plebs that were hidden.
+    // Options persist between visits: once the filter is cleared, the next visit
+    // animates the plebs that were hidden.
+    await page.evaluate(() => localStorage.removeItem("consensushealth:options:v1"));
     await page.reload();
     const next = await playedIntro(page);
     for (const h of ["fns_qpleb1", "fns_qpleb2"]) expect(next).toContain(h);
@@ -321,7 +323,9 @@ test.describe("new stances: failed fetch retry and the explanations filter (desk
 
     // Active: turning the filter on mid-intro interrupts it; nothing hidden becomes seen.
     delay = false;
-    await page.reload(); // filters reset (not persisted)
+    // Options persist between visits; start this visit without the filter.
+    await page.evaluate(() => localStorage.removeItem("consensushealth:options:v1"));
+    await page.reload();
     await expect(heading(page)).toBeVisible({ timeout: 20_000 });
     expect(await labelsLive(page).innerText()).toContain("fns_qpleb1");
     await setExplanations(page, true);
@@ -333,7 +337,9 @@ test.describe("new stances: failed fetch retry and the explanations filter (desk
     expect(await marker(page, QF)).toBeNull();
     await expect(page.locator(".newStancesFlightLayer > *")).toHaveCount(0);
 
-    // Without the filter, the next visit still animates everyone.
+    // Without the filter, the next visit still animates everyone (options persist,
+    // so the next visit starts with the filter cleared).
+    await page.evaluate(() => localStorage.removeItem("consensushealth:options:v1"));
     await page.reload();
     expect((await playedIntro(page)).filter((h) => h.startsWith("fns_q")).sort()).toEqual([...QF_HANDLES].sort());
   });
