@@ -5,7 +5,6 @@ import {
   findRenderedOverlaps,
   orderRelation,
   avatarCornerRadius,
-  selectionHaloGap,
   selectionHaloParams,
   selectionOpeningGap,
   squareSeparationDeficit,
@@ -76,12 +75,16 @@ test("clustered ring + pushed-onto outer node: no overlaps of any kind", () => {
   nodes.push({ handle: "outer", x: 66, y: 0, side: 30 });
   const out = computeSelectionDisplacement(nodes, sel, OPTS);
   assert.deepEqual(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).map(([a, b]) => [a.handle, b.handle]), []);
-  // Selected-neighbour clearance includes the selected gap.
   assert.deepEqual(findRenderedOverlaps([sel], sel, OPTS.selectedSide, out), []);
+  // Selected-neighbour clearance (CH-SELECTION-HALO-PRIORITY Rev 2): every
+  // neighbour EDGE clears the round opening — a circle through the drawn
+  // avatar's rounded corners plus its gap — so the visible gap to the drawn
+  // avatar is at least that gap in every direction. (Supersedes the square
+  // `selectedGap` rule, which at the diagonals made the opening square again.)
   for (const d of out) {
     assert.ok(
-      !squaresOverlap(0, 0, 70, d.ox + d.dx, d.oy + d.dy, d.node.side, OPTS.selectedGap),
-      `${d.node.handle} keeps the selected gap`
+      selectionOpeningGap(0, 0, 70, d.ox + d.dx, d.oy + d.dy, d.node.side / 2) >= -1e-6,
+      `${d.node.handle} clears the round opening`
     );
   }
 });
@@ -381,11 +384,11 @@ test("every neighbour clears the halo by its gap, any size, any selection; no ov
     for (const sel of nodes.slice(0, 12)) {
       const out = computeSelectionDisplacement(nodes, sel, OPTS);
       const side = Math.max(sel.side, OPTS.selectedSide);
-      const { gap } = selectionHaloParams(side);
+      // Rev 2: measured from the round opening (supersedes the rounded-square halo).
       for (const n of nodes) {
         if (n === sel) continue;
         const [x, y] = finalPos(n, out);
-        assert.ok(selectionHaloGap(sel.x, sel.y, side, x, y, n.side / 2) >= gap - 1e-6, `seed ${seed} ${sel.handle}->${n.handle}`);
+        assert.ok(selectionOpeningGap(sel.x, sel.y, side, x, y, n.side / 2) >= -1e-6, `seed ${seed} ${sel.handle}->${n.handle}`);
       }
       assert.equal(findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length, 0);
       assert.equal(out.some((d) => d.node === sel), false);
@@ -471,13 +474,13 @@ test("halo: dense clusters keep neighbour order, stay overlap-free and restore e
 
 test("near-centre and coincident small neighbours of a large selection still clear the halo", () => {
   for (const selectedSide of [70, 110, 160]) {
-    const { gap } = selectionHaloParams(selectedSide);
     for (const [x, y] of [[0, 0], [0.5, 0.5], [1, -1], [-2, 2], [3, 0], [0, -3]] as const) {
       const sel: N = { handle: "s", x: 0, y: 0, side: 60 };
       const n: N = { handle: `n${x},${y}`, x, y, side: 10 };
       const out = computeSelectionDisplacement([sel, n], sel, { ...OPTS, selectedSide });
       const [fx, fy] = finalPos(n, out);
-      assert.ok(selectionHaloGap(0, 0, selectedSide, fx, fy, 5) >= gap - 1e-6, `side ${selectedSide} at ${x},${y}`);
+      // Rev 2: measured from the round opening (supersedes the rounded-square halo).
+      assert.ok(selectionOpeningGap(0, 0, selectedSide, fx, fy, 5) >= -1e-6, `side ${selectedSide} at ${x},${y}`);
     }
   }
 });

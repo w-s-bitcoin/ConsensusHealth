@@ -165,13 +165,16 @@ for (const vp of [
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await instrument(page);
-    // Fake clock for this scenario; it is paused (below) before recording, so
+    // Freeze the fake clock after the shell loads but before measuring layout, so
     // every 16 ms of animation is sampled no matter how slow the runner is
     // (replaces a raw frame-count floor).
-    await page.clock.install();
+    // A fixed, next-day anchor avoids racing a Date.now()+20ms deadline across
+    // two browser round trips. Allow startup timers to reveal the shell first.
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     clocked.add(page);
     await page.goto("/bip/110");
     await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+    await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
     for (let k = 0; k < 300 && (await current(page)).length <= 40; k++) await wait(page, 100);
     expect((await current(page)).length, "cloud painted").toBeGreaterThan(40);
     await park(page);
@@ -226,8 +229,7 @@ for (const vp of [
       handles.push(await cardHandle());
     };
 
-    // Freeze the fake clock: from here on time moves only through runFor().
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 20);
+    // The clock is already paused; time moves only through runFor().
     await startRec(page);
     await clickLive(A); // small avatar grows
     await wait(page, 700);

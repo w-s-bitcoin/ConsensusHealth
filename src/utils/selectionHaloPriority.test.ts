@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   avatarCornerRadius,
   computeSelectionDisplacement,
+  findRenderedOverlaps,
   orderRelation,
   selectionOpening,
   selectionOpeningGap,
@@ -12,16 +13,26 @@ import {
 import { SelectionTransitions, type Offset } from "./selectionTransitions.js";
 
 /**
- * CH-SELECTION-HALO-PRIORITY: round, larger opening + selection spacing priority
+ * CH-SELECTION-HALO-PRIORITY: modest round opening + selection spacing priority
  * (neighbours just outside the opening close in, using the empty space the base
- * layout reserved around large accounts), checked at settled AND intermediate
- * frames of select / switch / reverse / deselect.
+ * layout reserved around large accounts) + Rev 2 owner drift regression
+ * (neighbours stay close, change stays local), checked at settled AND
+ * intermediate frames of select / switch / reverse / deselect.
  */
 
 type N = DisplaceableNode & { handle: string; side: number };
 const OPTS = { selectedSide: 70, selectedGap: 8, neighborGap: 2, orbitMultiplier: 1.12 };
 const TIMING = { growMs: 280, shrinkMs: 240, worldToScreen: 1 };
 const FRAME = 16;
+/**
+ * Owner drift regression bounds (world units at a 70 px selection), measured:
+ * Rev 2 nearest-24 mean 21.4–28.1 (avg ≈ 24.5), worst single 74.5; Rev 1 mean
+ * ≈ 33–38 with moved nodes up to ≈ 660 away (fails the mean and locality bounds).
+ */
+const DRIFT_NEAREST_MEAN = 30;
+const DRIFT_NEAREST_MAX = 80;
+const findOverlaps = (nodes: N[], sel: N, out: ReturnType<typeof computeSelectionDisplacement<N>>) =>
+  findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length;
 
 function mulberry32(seed: number) {
   return () => {
@@ -123,25 +134,30 @@ test("round rim: every neighbour EDGE clears the round opening; selected never m
   }
 });
 
-test("opening is larger and round: axis and diagonal rims sit at the same radius", () => {
+test("opening is round and MODEST: a circle through the avatar's corners plus a small gap", () => {
   const o70 = selectionOpening(70);
-  // Corner distance of a 70px avatar with 14px corners: 21·√2 + 14; gap 22.
+  // Corner distance of a 70px avatar with 14px corners: 21·√2 + 14; gap 0.12·70 + 2.
   assert.ok(Math.abs(o70.cornerDistance - (21 * Math.SQRT2 + 14)) < 1e-9);
-  assert.ok(Math.abs(o70.radius - (o70.cornerDistance + 22)) < 1e-9);
-  // Larger along the axes than the previous rounded-square rim (35 + 22).
-  assert.ok(o70.radius > 35 + 22 + 8);
+  assert.ok(Math.abs(o70.gap - 10.4) < 1e-9);
+  assert.ok(Math.abs(o70.radius - (o70.cornerDistance + 10.4)) < 1e-9);
+  // Rev 2 (owner: neighbours drifted far away): smaller than Rev 1's opening
+  // (corner distance + 0.30·70 + 1 = 65.7), so less area is evacuated.
+  assert.ok(o70.radius < o70.cornerDistance + 22 - 10);
 });
 
 test("selection priority: small neighbours move into a large account's reserved space", () => {
   // Tiny selected avatar; a large account to its right keeps follower clearance
   // (12 px) to the small portraits around it; small ones elsewhere sit farther out.
   const sel: N = { handle: "sel", x: 0, y: 0, side: 8 };
-  const big: N = { handle: "big", x: 95, y: 0, side: 56 };
+  // (Rev 2: the pair sits 10 units closer than in Rev 1 so the small portrait is
+  // inside the pull band of the smaller opening; same 12 px follower spacing.)
+  const big: N = { handle: "big", x: 85, y: 0, side: 56 };
   const smalls: N[] = [
-    { handle: "s-up", x: 95, y: -28 - 12 - 6, side: 12 }, // above the large one, held off by its spacing
+    { handle: "s-up", x: 85, y: -28 - 12 - 6, side: 12 }, // above the large one, held off by its spacing
     { handle: "s-ul", x: 50, y: -60, side: 12 },
-    { handle: "s-left", x: -100, y: 0, side: 12 },
-    { handle: "s-down", x: 0, y: 100, side: 12 },
+    // Within the pull band (0.5·side outside the Rev 2 modest opening, radius 54.1).
+    { handle: "s-left", x: -90, y: 0, side: 12 },
+    { handle: "s-down", x: 0, y: 90, side: 12 },
   ];
   const nodes = [sel, big, ...smalls];
   const base = snap(nodes);
@@ -170,22 +186,67 @@ test("selection priority: small neighbours move into a large account's reserved 
   assert.deepEqual(snap(nodes), base, "base untouched");
 });
 
-test("no compaction: inward moves happen only next to the opening; the rest stays put", () => {
-  // (Outward pushes keep the existing sweep's reach, unchanged by this task.)
-  for (const seed of [4, 5]) {
-    const nodes = followerCloud(seed);
-    for (const sel of nodes.filter((n) => n.side < 12).slice(0, 5)) {
+/** Densest tiny portraits of a cloud (most neighbours within 90 world units). */
+function densestTiny(nodes: N[], k: number): N[] {
+  const dens = (n: N) => nodes.filter((m) => Math.hypot(m.x - n.x, m.y - n.y) < 90).length;
+  return nodes
+    .filter((n) => n.side < 9)
+    .map((n) => [n, dens(n)] as const)
+    .sort((a, b) => b[1] - a[1] || a[0].handle.localeCompare(b[0].handle))
+    .slice(0, k)
+    .map((p) => p[0]);
+}
+
+/** Visible gap from the drawn (rounded) selected avatar of side S to a neighbour's edge. */
+function outlineGap(sel: N, S: number, x: number, y: number, h: number) {
+  const r = avatarCornerRadius(S);
+  const core = S / 2 - r;
+  return Math.hypot(Math.max(Math.abs(x - sel.x) - core - h, 0), Math.max(Math.abs(y - sel.y) - core - h, 0)) - r;
+}
+
+// Owner (Rev 2): "the neighbours drifted afar instead of forming a round halo".
+// Regression for that complaint, not for the opening's size: in dense mixed-size
+// clouds (large accounts with follower spacing, many tiny portraits) a tiny
+// selection must keep its NEAREST neighbours close around the enlarged avatar,
+// and only a bounded neighbourhood may move. Rev 1 (c326ddd) fails all three:
+// nearest-24 mean gap ≈ 35, max ≈ 67–86, moved nodes up to ≈ 600–740 away.
+test("owner drift regression: dense tiny selections keep nearest neighbours close and the change local", () => {
+  const means: number[] = [];
+  for (const seed of [1, 2, 3]) {
+    const nodes = followerCloud(seed, 420);
+    let maxSide = 1;
+    for (const n of nodes) maxSide = Math.max(maxSide, n.side);
+    for (const sel of densestTiny(nodes, 3)) {
       const out = computeSelectionDisplacement(nodes, sel, OPTS);
+      const off = new Map(out.map((d) => [d.node, d]));
+      const fin = (n: N) => [n.x + (off.get(n)?.dx ?? 0), n.y + (off.get(n)?.dy ?? 0)] as const;
+      const nearest = nodes
+        .filter((n) => n !== sel)
+        .map((n) => [n, Math.hypot(Math.max(Math.abs(n.x - sel.x) - n.side / 2, 0), Math.max(Math.abs(n.y - sel.y) - n.side / 2, 0))] as const)
+        .sort((a, b) => a[1] - b[1])
+        .slice(0, 24)
+        .map((p) => p[0]);
+      const gaps = nearest.map((n) => {
+        const [x, y] = fin(n);
+        return outlineGap(sel, 70, x, y, n.side / 2);
+      });
+      const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      means.push(mean);
+      assert.ok(Math.max(...gaps) <= DRIFT_NEAREST_MAX, `seed ${seed} ${sel.handle}: a nearest neighbour ended ${Math.max(...gaps).toFixed(1)} away`);
+      // Locality: nothing beyond the bounded neighbourhood moves (no push chains).
+      const { radius } = selectionOpening(70);
+      const reach = radius + 3 * 70 + 2 * maxSide;
       for (const d of out) {
-        const inward = Math.hypot(d.ox + d.dx - sel.x, d.oy + d.dy - sel.y) < Math.hypot(d.ox - sel.x, d.oy - sel.y) - 1e-6;
-        if (!inward) continue;
-        const g = selectionOpeningGap(sel.x, sel.y, 70, d.ox, d.oy, (d.node.side || 0) / 2);
-        assert.ok(g <= 0.5 * 70 + 1e-6, `seed ${seed}: ${d.node.handle} pulled from ${g.toFixed(1)} outside the rim`);
+        const e = Math.hypot(d.ox - sel.x, d.oy - sel.y);
+        assert.ok(e <= reach, `seed ${seed} ${sel.handle}: ${d.node.handle} moved at base distance ${e.toFixed(0)} (bound ${reach.toFixed(0)})`);
       }
-      assert.ok(out.length < nodes.length * 0.6, `seed ${seed}: local (${out.length}/${nodes.length})`);
+      assert.equal(findOverlaps(nodes, sel, out), 0, `seed ${seed} ${sel.handle}: overlaps`);
     }
   }
+  const avg = means.reduce((a, b) => a + b, 0) / means.length;
+  assert.ok(avg <= DRIFT_NEAREST_MEAN, `nearest-24 mean gap ${avg.toFixed(1)} (bound ${DRIFT_NEAREST_MEAN})`);
 });
+
 
 test("order kept for every locally related pair (no teleport across avatars), follower clouds", () => {
   for (const seed of [6, 7]) {
