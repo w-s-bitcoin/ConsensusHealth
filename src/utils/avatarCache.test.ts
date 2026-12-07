@@ -177,3 +177,62 @@ test("canonicalAvatarSrc memo stays bounded", () => {
   for (let i = 0; i < 50; i++) canonicalAvatarSrc("/avatars/u6499.jpg");
   assert.equal(canonicalAvatarSrcCacheSizeForTests(), size, "repeated calls do not grow it");
 });
+
+import { avatarLoadFailed, isAvatarSentinel } from "./avatarCache.js";
+
+test("a failed avatar is never permanent: sentinel during the failure window, fresh load after it", () => {
+  __resetAvatarCacheForTests();
+  FakeImage.instances = [];
+  const PrevImage = globalThis.Image;
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  globalThis.Image = FakeImage as unknown as typeof Image;
+  try {
+    const first = getAvatarPrioritized("/avatars/flaky.jpg", 10) as unknown as FakeImage;
+    assert.equal(avatarLoadFailed(first as unknown as HTMLImageElement), false, "loading is not failed");
+    // The browser reports an error: complete with no pixels.
+    first.complete = true;
+    first.trigger("error");
+    assert.equal(avatarLoadFailed(first as unknown as HTMLImageElement), true, "errored element counts as failed");
+    // Inside the window: the shared sentinel (never a new network request).
+    const during = getAvatarPrioritized("/avatars/flaky.jpg", 10);
+    assert.equal(isAvatarSentinel(during), true);
+    assert.equal(avatarLoadFailed(during), true);
+    // (The sentinel is an Image too, but it never gets a src: count real loads.)
+    assert.equal(FakeImage.instances.filter((i) => i.src).length, 1, "no retry storm inside the window");
+    // After the window: a brand-new element and a fresh load.
+    now += 30_001;
+    const after = getAvatarPrioritized("/avatars/flaky.jpg", 10) as unknown as FakeImage;
+    assert.notEqual(after, first);
+    assert.equal(isAvatarSentinel(after), false);
+    assert.equal(after.src, "/avatars/flaky.jpg", "the retry really starts loading");
+    after.trigger("load");
+    assert.equal(avatarLoadFailed(after as unknown as HTMLImageElement), false);
+    assert.equal(after.naturalWidth > 0, true);
+  } finally {
+    Date.now = realNow;
+    globalThis.Image = PrevImage;
+    __resetAvatarCacheForTests();
+  }
+});
+
+test("avatarLoadFailed: not-started and loading images are not failed; null is not failed", () => {
+  __resetAvatarCacheForTests();
+  FakeImage.instances = [];
+  const PrevImage = globalThis.Image;
+  globalThis.Image = FakeImage as unknown as typeof Image;
+  try {
+    setAvatarLoadConcurrency(1);
+    const a = getAvatarPrioritized("/avatars/a.jpg", 10) as unknown as FakeImage;
+    const queued = getAvatarPrioritized("/avatars/b.jpg", 10) as unknown as FakeImage;
+    // A new element is `complete` before any src is assigned: that is not a failure.
+    queued.complete = true;
+    assert.equal(avatarLoadFailed(queued as unknown as HTMLImageElement), false);
+    assert.equal(avatarLoadFailed(a as unknown as HTMLImageElement), false);
+    assert.equal(avatarLoadFailed(null), false);
+  } finally {
+    globalThis.Image = PrevImage;
+    __resetAvatarCacheForTests();
+  }
+});

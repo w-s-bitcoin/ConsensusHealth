@@ -1,9 +1,11 @@
-import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { forceCollide, forceManyBody, forceCenter, forceSimulation, forceX, forceY } from "d3-force";
 import {
+  avatarLoadFailed,
   canonicalAvatarSrc,
   getAvatar,
   getAvatarPrioritized,
+  isAvatarSentinel,
   preloadAvatarUrls,
   setAvatarLoadConcurrency,
 } from "./utils/avatarCache";
@@ -102,6 +104,7 @@ import {
   writeProposalIdToLocation,
 } from "./utils/proposalNavigation";
 import { createNavEpoch } from "./utils/navIntent";
+import { nextInline } from "./utils/headerFit";
 import { createRosterPrefetch, loadRosterWithPrefetch } from "./utils/rosterPrefetch";
 import { clampIntoViewportDx, escapeMayDeselect, isTextControl, pickSearchEnterResult } from "./utils/headerMenus";
 import { easeOutCubic, interpolateCamera, isAtCamera, isBackgroundDoubleGesture, VIEW_RESET_MS } from "./utils/viewReset";
@@ -976,6 +979,55 @@ async function loadAccounts(proposalId = DEFAULT_PROPOSAL_ID, signal) {
  * loading screen unmounts and the graph wrapper mounts, ResizeObserver rebinds.
  * Window fallback is only the initial placeholder and never overwrites a real measure.
  */
+/**
+ * Intrinsic width of the header's title row (title + chevron/lock) plus the
+ * trigger's horizontal padding/border — independent of how the current header
+ * layout constrains it (scrollWidth and the content range both report the full
+ * content even when the box is clipped). Overview: its title block.
+ */
+function measureHeaderTitleWidth(header) {
+  const contentWidth = (el) => {
+    let w = el.scrollWidth || 0;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      w = Math.max(w, range.getBoundingClientRect().width || 0);
+    } catch {
+      /* range measurement unavailable */
+    }
+    return w;
+  };
+  const row = header.querySelector(".galaxyHeaderNav__titleRow");
+  if (row) {
+    const trigger = row.closest(".galaxyHeaderNav__trigger");
+    const cs = trigger ? getComputedStyle(trigger) : null;
+    const pad = cs
+      ? (parseFloat(cs.paddingLeft) || 0) +
+        (parseFloat(cs.paddingRight) || 0) +
+        (parseFloat(cs.borderLeftWidth) || 0) +
+        (parseFloat(cs.borderRightWidth) || 0)
+      : 0;
+    return contentWidth(row) + pad;
+  }
+  const overview = header.querySelector(".consensusOverviewHeader");
+  return overview ? contentWidth(overview) : 0;
+}
+
+/** Live `matchMedia` result (false where unsupported). */
+function useMediaQuery(query) {
+  const read = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  const [matches, setMatches] = useState(read);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+    const mql = window.matchMedia(query);
+    const onChange = () => setMatches(mql.matches);
+    onChange();
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, [query]);
+  return matches;
+}
+
 function useContainerSize() {
   const [containerEl, setContainerElState] = useState(null);
   // Window is only a pre-mount placeholder. Once the graph wrapper exists,
@@ -1068,6 +1120,12 @@ export default function App() {
   // The footer disclaimer keeps clear of the Statistics/Donate bar: its measured
   // width is published as --ch-bottom-bar-w for the CSS (see .footerNote).
   const bottomControlsRef = useRef(null);
+  // Mobile (≤720 px): the footer explanation lives behind a bottom-left circled-i
+  // button instead of always-visible text. Desktop keeps the inline footer.
+  const compactFooter = useMediaQuery("(max-width: 720px)");
+  const [footerInfoOpen, setFooterInfoOpen] = useState(false);
+  const footerInfoButtonRef = useRef(null);
+  const footerInfoPanelId = useId();
   useEffect(() => {
     const el = bottomControlsRef.current;
     if (!el || typeof ResizeObserver === "undefined") return undefined;
@@ -1113,6 +1171,36 @@ export default function App() {
   const loginReturnAppliedRef = useRef(bootLoginReturn.applied);
   const [showOverview, setShowOverview] = useState(() => readShowOverviewFromLocation());
   const [activeProposalId, setActiveProposalId] = useState(() => readProposalIdFromLocation());
+
+  // Footer info panel: never stale — closes on any question/Overview change and
+  // when the viewport leaves the compact (mobile) width.
+  useEffect(() => {
+    setFooterInfoOpen(false);
+  }, [activeProposalId, showOverview, compactFooter]);
+  // Escape closes it first (consumed, so it never also deselects an avatar) and
+  // returns focus to the info button. A pointer/touch on the header or bottom bar
+  // (outside the panel, button and graph backdrop) closes it and still acts.
+  useEffect(() => {
+    if (!footerInfoOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setFooterInfoOpen(false);
+      footerInfoButtonRef.current?.focus?.();
+    };
+    const onPointerDown = (e) => {
+      const t = e.target;
+      if (!(t instanceof Element)) return;
+      if (t.closest(".footerInfoPanel, .footerInfoButton, .footerInfoBackdrop")) return;
+      setFooterInfoOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [footerInfoOpen]);
   // Where closing an info page returns to. Default (info page opened directly by URL): the landing galaxy on `/`.
   const resumeAfterInfoRef = useRef(
     /** @type {{ kind: "overview" } | { kind: "landing" } | { kind: "proposal"; id: string }} */ ({ kind: "landing" })
@@ -1311,6 +1399,92 @@ export default function App() {
   const introCountdownRef = useRef(null);
   const headerRef = useRef(null);
   const [headerHeightPx, setHeaderHeightPx] = useState(56);
+
+  // Mobile header one-row fit (CSS contract: `.appHeader--mobileInline` and
+  // `--ch-header-title-w`, both only at ≤720 px; desktop untouched). Intrinsic
+  // widths are measured independently of the active class (utils/headerFit), with
+  // hysteresis; re-measured on size, content, font and state changes, coalesced
+  // to one measurement per frame. Applied via classList, so React re-renders
+  // (className is the constant "appHeader") never reset or re-trigger it.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return undefined;
+    let inline = false;
+    let raf = 0;
+    // Set at cleanup: an obsolete observer callback, font promise or queued frame
+    // from this run must never touch the (possibly reused) header afterwards.
+    let disposed = false;
+    const clear = () => {
+      inline = false;
+      header.classList.remove("appHeader--mobileInline");
+      header.style.removeProperty("--ch-header-title-w");
+    };
+    const measure = () => {
+      raf = 0;
+      if (disposed) return;
+      if (!compactFooter || searchOpen) {
+        clear();
+        if (compactFooter) {
+          // Keep the title width var current even while search has its own row.
+          const w = measureHeaderTitleWidth(header);
+          if (w > 0) header.style.setProperty("--ch-header-title-w", `${Math.ceil(w)}px`);
+        }
+        return;
+      }
+      const cs = getComputedStyle(header);
+      const contentWidth = header.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+      const brand = header.querySelector(".appHeader__brand");
+      const search = header.querySelector(".appHeader__search");
+      const controls = header.querySelector(".appHeader__controls");
+      const leftWidth = (brand?.getBoundingClientRect().width || 0) + (search?.getBoundingClientRect().width || 0) + 6;
+      const rightWidth = controls?.getBoundingClientRect().width || 0;
+      const titleWidth = measureHeaderTitleWidth(header);
+      if (titleWidth > 0) header.style.setProperty("--ch-header-title-w", `${Math.ceil(titleWidth)}px`);
+      const next = nextInline(inline, { contentWidth, leftWidth, rightWidth, titleWidth });
+      if (next !== inline) {
+        inline = next;
+        header.classList.toggle("appHeader--mobileInline", inline);
+      }
+    };
+    const schedule = () => {
+      if (disposed || raf) return;
+      raf = requestAnimationFrame(measure);
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    const observeParts = () => {
+      if (!ro) return;
+      ro.disconnect();
+      ro.observe(header);
+      for (const sel of [".appHeader__brand", ".appHeader__search", ".appHeader__controls", ".galaxyHeaderNav__titleRow", ".consensusOverviewHeader"]) {
+        const el = header.querySelector(sel);
+        if (el) ro.observe(el);
+      }
+    };
+    observeParts();
+    // Labels / lazily loaded title / signed-in controls change content without
+    // necessarily changing an observed box: watch the header subtree too.
+    const mo = typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => {
+          if (disposed) return;
+          observeParts();
+          schedule();
+        })
+      : null;
+    mo?.observe(header, { subtree: true, childList: true, characterData: true });
+    window.addEventListener("resize", schedule);
+    document.fonts?.ready?.then(schedule).catch(() => undefined);
+    schedule();
+    return () => {
+      disposed = true;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener("resize", schedule);
+      // The next run (if any) re-measures from scratch; leave no stale state.
+      clear();
+    };
+  }, [compactFooter, searchOpen, activeProposalId, showOverview, me, hasLoadedOnce]);
 
   useEffect(() => {
     meRef.current = me;
@@ -3827,6 +4001,7 @@ export default function App() {
           Boolean(manualUserPickerFor),
           Boolean(historyPanel),
           Boolean(hoverRef.current),
+          footerInfoOpen,
         ],
       });
       if (!mayDeselect) return;
@@ -3848,6 +4023,7 @@ export default function App() {
     infoPagePath,
     manualUserPickerFor,
     historyPanel,
+    footerInfoOpen,
   ]);
   const avatarWarnedHandlesRef = useRef(new Set());
   const avatarHookedRef = useRef(new WeakSet());
@@ -4198,6 +4374,13 @@ export default function App() {
       seenUrl.add(key);
       const priority = idx < 24 ? 10 : 60;
       const img = getAvatarPrioritized(key, priority);
+      // Inside a URL's failure window the cache returns a shared sentinel: never
+      // store it under the key (that used to stick as a permanently blank box);
+      // drawableAvatar paints the placeholder and a later draw retries the URL.
+      if (isAvatarSentinel(img)) {
+        cache.delete(key);
+        return;
+      }
       cache.set(key, img);
       if (!hooked.has(img)) {
         hooked.add(img);
@@ -4216,7 +4399,9 @@ export default function App() {
               });
             }
           }
-          cache.set(key, missingImg);
+          // drawableAvatar paints the `_missing` placeholder for a failed URL
+          // (and getGraphAvatar retries it after the failure window), so the
+          // failed element is not replaced here.
           notifyAvatarLoaded();
         };
         img.addEventListener("load", () => {
@@ -5398,9 +5583,16 @@ export default function App() {
     if (!key) return null;
     const cache = avatarCacheRef.current;
     let img = cache.get(key);
-    if (!img) {
-      img = getAvatar(key);
-      cache.set(key, img);
+    // Never keep a handle that cannot paint: the failure-window sentinel or an
+    // errored element. Ask again (the cache returns the sentinel during the
+    // failure window and a fresh load after it), and only cache real elements.
+    if (!img || avatarLoadFailed(img)) {
+      const next = getAvatar(key);
+      if (next !== img) {
+        img = next;
+        if (isAvatarSentinel(img)) cache.delete(key);
+        else cache.set(key, img);
+      }
     }
     const hooked = avatarHookedRef.current;
     if (!hooked.has(img)) {
@@ -5410,6 +5602,21 @@ export default function App() {
       if (img.complete) notifyAvatarLoaded();
     }
     return img;
+  }
+
+  /**
+   * The image to paint for `url`: the portrait once loaded; the existing
+   * `_missing` placeholder when the portrait FAILED (error or failure window) —
+   * never an indefinitely blank box; null while it is still loading (the box is
+   * filled, and its load event repaints).
+   */
+  function drawableAvatar(url) {
+    const img = getGraphAvatar(url);
+    if (img && img.complete && img.naturalWidth > 0) return img;
+    if (!avatarLoadFailed(img)) return null;
+    const baseNoSlash = getBase().replace(/\/$/, "");
+    const placeholder = getGraphAvatar(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
+    return placeholder && placeholder.complete && placeholder.naturalWidth > 0 ? placeholder : null;
   }
 
   function getNewStancesStagingView() {
@@ -6007,7 +6214,7 @@ export default function App() {
       const aura = introStanceAura(item.stance);
       ictx.save();
       ictx.globalAlpha = entrance.opacity;
-      const img = getGraphAvatar(resolveIntroAvatarUrl(item));
+      const img = drawableAvatar(resolveIntroAvatarUrl(item));
       if (img?.complete && img.naturalWidth > 0) {
         ictx.save();
         ictx.beginPath();
@@ -6127,7 +6334,7 @@ export default function App() {
             ? "rgba(40,45,55,0.16)"
             : "rgba(70,75,85,0.16)";
       const baseStroke = aura ? aura.replace(/[\d.]+\)$/, "0.72)") : "rgba(120,130,150,0.72)";
-      const img = getGraphAvatar(resolveDrawAvatarUrl(n));
+      const img = drawableAvatar(resolveDrawAvatarUrl(n));
       if (img?.complete && img.naturalWidth > 0) {
         ctx.save();
         ctx.beginPath();
@@ -6583,7 +6790,7 @@ export default function App() {
         }
       }
 
-      const img = getGraphAvatar(resolveDrawAvatarUrl(n));
+      const img = drawableAvatar(resolveDrawAvatarUrl(n));
       if (img && img.complete && img.naturalWidth > 0) {
         if (isPerfDebugEnabled()) {
           perfSetMs("firstAvatarPaintMs", perfNowSinceNav());
@@ -6845,7 +7052,7 @@ export default function App() {
             ctx.restore();
           }
         }
-        const img = getGraphAvatar(resolveDrawAvatarUrl(nin));
+        const img = drawableAvatar(resolveDrawAvatarUrl(nin));
         if (img?.complete && img.naturalWidth > 0) {
           ctx.save();
           ctx.beginPath();
@@ -7539,6 +7746,33 @@ export default function App() {
   }
 
   // In-shell status for the active question only (after the first load).
+  // Current question / view explanation: inline footer on desktop, info panel on
+  // mobile — the same content either way.
+  const footerNoteContent = (
+    <>
+      <div style={styles.footerNoteLine}>
+        <span>
+          {isFinalProposal(activeProposal)
+            ? "Final positions are self-reported or curated and are now read-only."
+            : activeProposal?.bipNumber == null
+              ? "Answers are self-reported by authenticated accounts for this open question. Not a binding vote."
+              : "Positions are self-reported by authenticated accounts for this ongoing proposal."}
+        </span>
+        {isFinalProposal(activeProposal) ? <CuratedStanceInfo /> : null}
+      </div>
+      {stanceListsViewEnabled ? (
+        <div>Within each stance: avatar + @username, multi-column grid, followers (highest first).</div>
+      ) : equalAvatarSizeEnabled ? (
+        <div>
+          Equal-size avatars packed to fill the screen; within each stance, highest followers fill
+          left-to-right, then down.
+        </div>
+      ) : (
+        <div>Size of avatars is proportional to number of followers.</div>
+      )}
+    </>
+  );
+
   const galaxyStatus = showOverview ? null : questionErr ? (
     <div className="galaxyLoadState galaxyLoadState--error" style={{ ...styles.errBox, margin: 0 }} role="alert">
       {loadErrorBody}
@@ -8394,28 +8628,58 @@ export default function App() {
           ) : null}
         </div>
       </div>
-      {!showOverview ? <div className="footerNote" style={styles.footerNote}>
-        <div style={styles.footerNoteLine}>
-          <span>
-            {isFinalProposal(activeProposal)
-              ? "Final positions are self-reported or curated and are now read-only."
-              : activeProposal?.bipNumber == null
-                ? "Answers are self-reported by authenticated accounts for this open question. Not a binding vote."
-                : "Positions are self-reported by authenticated accounts for this ongoing proposal."}
-          </span>
-          {isFinalProposal(activeProposal) ? <CuratedStanceInfo /> : null}
-        </div>
-        {stanceListsViewEnabled ? (
-          <div>Within each stance: avatar + @username, multi-column grid, followers (highest first).</div>
-        ) : equalAvatarSizeEnabled ? (
-          <div>
-            Equal-size avatars packed to fill the screen; within each stance, highest followers fill
-            left-to-right, then down.
-          </div>
-        ) : (
-          <div>Size of avatars is proportional to number of followers.</div>
-        )}
+      {!showOverview && !compactFooter ? <div className="footerNote" style={styles.footerNote}>
+        {footerNoteContent}
       </div> : null}
+      {!showOverview && compactFooter ? (
+        <>
+          {/* Outside taps close the panel without reaching the graph (no pan,
+              selection or reset underneath). */}
+          {footerInfoOpen ? (
+            // Covers only the graph area (below the header, under the bottom
+            // bar) and swallows the WHOLE tap: it closes on click, so the tap's
+            // later events never reach the canvas (no pan/select/deselect/reset).
+            <div
+              className="footerInfoBackdrop"
+              aria-hidden="true"
+              style={{ top: headerHeightPx }}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => setFooterInfoOpen(false)}
+            />
+          ) : null}
+          <button
+            ref={footerInfoButtonRef}
+            type="button"
+            className="footerInfoButton"
+            aria-label="About these positions"
+            aria-expanded={footerInfoOpen}
+            aria-controls={footerInfoPanelId}
+            onClick={() => setFooterInfoOpen((v) => !v)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="9.25" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M12 10.6v6" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+              <circle cx="12" cy="7.6" r="1.15" fill="currentColor" />
+            </svg>
+          </button>
+          {footerInfoOpen ? (
+            <div id={footerInfoPanelId} className="footerInfoPanel" role="region" aria-label="About these positions">
+              <button
+                type="button"
+                className="footerInfoPanel__close"
+                aria-label="Close"
+                onClick={() => {
+                  setFooterInfoOpen(false);
+                  footerInfoButtonRef.current?.focus?.();
+                }}
+              >
+                ×
+              </button>
+              {footerNoteContent}
+            </div>
+          ) : null}
+        </>
+      ) : null}
       <div ref={bottomControlsRef} style={styles.bottomControls}>
         {!showOverview ? (
           <>

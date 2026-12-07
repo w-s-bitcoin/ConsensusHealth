@@ -670,7 +670,12 @@ test.describe("footer disclaimer clear of the bottom controls", () => {
     test(`${vp.w}×${vp.h}: no overlap with Statistics/Donate`, async ({ page }) => {
       await page.setViewportSize({ width: vp.w, height: vp.h });
       await openGalaxy(page, "/bip/460", "BIP460");
-      const note = (await page.locator(".footerNote").boundingBox())!;
+      // ≤720 px: the explanation is behind the circled-i button (its own spec);
+      // the button itself must stay clear of the bar.
+      const note =
+        vp.w <= 720
+          ? (await page.getByRole("button", { name: "About these positions" }).boundingBox())!
+          : (await page.locator(".footerNote").boundingBox())!;
       const bar = (await page.locator('button:has-text("Donate")').locator("xpath=..").boundingBox())!;
       const overlapX = Math.min(note.x + note.width, bar.x + bar.width) - Math.max(note.x, bar.x);
       const overlapY = Math.min(note.y + note.height, bar.y + bar.height) - Math.max(note.y, bar.y);

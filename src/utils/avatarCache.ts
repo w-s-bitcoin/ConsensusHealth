@@ -93,7 +93,28 @@ function failureActive(key: string): boolean {
 
 function markFailure(key: string): void {
   avatarFailureCache.set(key, Date.now() + FAILURE_TTL_MS);
+  // Forget the failed Image: once the failure window expires, the next request
+  // for this URL starts a fresh load instead of reusing an errored element
+  // forever (one transient network error must not be permanent).
+  avatarCache.delete(key);
   if (isPerfDebugEnabled()) perfInc("avatarDecodeFail");
+}
+
+/** The shared placeholder handle returned while a URL is in its failure window. */
+export function isAvatarSentinel(img: unknown): boolean {
+  return Boolean(img) && img === emptyAvatarImage;
+}
+
+/**
+ * True when this image will never paint as-is: the failure-window sentinel, or
+ * an element whose load ran and errored (complete with no pixels). An image that
+ * is still loading (or not yet started) is NOT failed.
+ */
+export function avatarLoadFailed(img: HTMLImageElement | null | undefined): boolean {
+  if (!img) return false;
+  if (isAvatarSentinel(img)) return true;
+  if (!srcAssigned(img)) return false;
+  return img.complete && !(img.naturalWidth > 0);
 }
 
 async function decodeImage(img: HTMLImageElement): Promise<void> {

@@ -437,20 +437,131 @@ button:focus-visible {
   }
 }
 
-@media (max-width: 520px) {
+/* Mobile chrome keeps the brand/search together and avoids the old three-row
+   stack. The title occupies its own second row only at constrained widths. */
+@media (max-width: 720px) {
   .appHeader {
+    grid-template-columns: 20px 32px minmax(0, 1fr);
     grid-template-areas:
-      "brand brand search"
-      "controls controls controls"
+      "brand search controls"
       "center center center";
+    gap: 4px !important;
+    padding: 6px 8px !important;
   }
 
-  .appHeader__controls {
+  .appHeader .appHeader__brandText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .appHeader__search {
+    justify-self: start;
+  }
+
+  .appHeader .searchToggleBtn {
+    width: 32px;
+    height: 36px;
+  }
+
+  .appHeader .appHeader__controls {
     justify-self: end;
+    flex-wrap: nowrap !important;
+  }
+
+  .appHeader__controls > div {
+    padding: 2px 3px !important;
+    gap: 2px !important;
+  }
+
+  .appHeader__controls > div > [aria-hidden="true"] {
+    margin: 0 !important;
+  }
+
+  .appHeader__controls .toolbarBtn,
+  .appHeader .appHeader__controls .stanceSeg {
+    min-height: 32px;
+    padding: 5px 3px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .appHeader__controls .toolbarBtn--primary > span {
+    gap: 4px !important;
+  }
+
+  .appHeader__controls .toolbarBtn--primary svg {
+    width: 12px !important;
+    height: 12px !important;
+  }
+
+  .appHeader__controls .avatarButton {
+    min-width: 30px;
+    min-height: 30px;
+  }
+
+  .appHeader .galaxyHeaderNav__current {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  .appHeader .galaxyHeaderNav__selector {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .appHeader .galaxyHeaderNav__trigger {
+    min-height: 28px;
+    padding: 2px 0;
+  }
+
+  .appHeader .galaxyHeaderNav__description {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 9px;
+    min-width: 0;
+  }
+
+  .appHeader .galaxyHeaderNav__descRow {
+    max-width: 100%;
+    min-width: 0;
+    width: 100%;
+    gap: 4px;
+  }
+
+  .appHeader .galaxyHeaderNav__description {
+    flex: 1 1 auto;
+  }
+
+  .appHeader .galaxyHeaderNav__github {
+    flex-shrink: 0;
   }
 
   .appHeader__search.is-open {
-    grid-row: 4;
+    grid-row: 3;
+  }
+}
+
+/* Fit is measured from the actual title and side controls, including loaded
+   fonts/account state. Keep title/cards centred on the viewport. */
+@media (max-width: 720px) {
+  .appHeader.appHeader--mobileInline {
+    grid-template-areas: "brand search controls";
+    min-height: 58px !important;
+  }
+
+  .appHeader.appHeader--mobileInline .appHeader__center {
+    position: absolute !important;
+    left: 50% !important;
+    top: 50%;
+    transform: translate(-50%, -50%) !important;
+    width: var(--ch-header-title-w, 128px);
   }
 }
 
@@ -3655,16 +3766,100 @@ html[data-browser="firefox"] .stanceGlow {
   outline-offset: 2px;
 }
 
-/* Footer disclaimer never runs under the Statistics/Donate bar (right: 18px).
-   Wide screens: cap its width beside the bar (measured --ch-bottom-bar-w).
-   Phones: lift it above the bar (bar: 18px from the bottom, 36px tall). */
+/* Footer disclaimer never runs under the Statistics/Donate bar (right: 18px):
+   desktop caps its width beside the bar (measured --ch-bottom-bar-w). On phones
+   (≤720 px) the same text lives behind the circled-i button below. */
 .footerNote {
   max-width: calc(100vw - 12px - var(--ch-bottom-bar-w, 240px) - 18px - 16px);
 }
 
-@media (max-width: 720px) {
-  .footerNote {
-    bottom: calc(18px + 36px + 8px) !important;
-    max-width: calc(100vw - 24px);
-  }
+/* Mobile footer info: bottom-left, aligned with the Statistics/Donate bar
+   (18px from the bottom, 36px tall), clear of safe areas. */
+.footerInfoButton {
+  position: fixed;
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 42;
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.82);
+  color: rgba(226, 232, 240, 0.86);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.footerInfoButton svg {
+  width: 20px;
+  height: 20px;
+}
+
+.footerInfoButton[aria-expanded="true"] {
+  background: rgba(51, 65, 85, 0.95);
+  color: #f8fafc;
+  border-color: rgba(226, 232, 240, 0.35);
+}
+
+.footerInfoButton:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 2px;
+}
+
+/* Transparent, graph area only (top is set to the header height inline; below
+   the bottom bar's z-index so Statistics/Donate stay usable): catches the outside
+   tap that closes the panel so it never pans, selects or resets the graph. */
+.footerInfoBackdrop {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: 0;
+  z-index: 39;
+  background: transparent;
+}
+
+.footerInfoPanel {
+  position: fixed;
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  bottom: calc(18px + 36px + 8px + env(safe-area-inset-bottom, 0px));
+  z-index: 43;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  max-height: calc(100dvh - 160px);
+  overflow-y: auto;
+  padding: 12px 36px 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.97);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.45;
+  display: grid;
+  gap: 6px;
+}
+
+.footerInfoPanel__close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(226, 232, 240, 0.8);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.footerInfoPanel__close:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 1px;
 }

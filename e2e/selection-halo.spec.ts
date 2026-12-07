@@ -315,16 +315,27 @@ async function expectPublicPhone(page: Page, width: number, label: string) {
   await expect(page.getByRole("button", { name: /^Previous galaxy: / })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Next galaxy: / })).toHaveCount(0);
   await expect(page.getByLabel(/^About this proposal: /)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "About these positions" })).toHaveCount(0);
-  await expect(page.getByText("Size of avatars is proportional to number of followers.")).toBeVisible();
+  // Owner request (CH-MOBILE-CHROME-AVATAR): on phones the footer explanation is
+  // behind a bottom-left circled-i button (closed by default) with the same text.
+  const info = page.getByRole("button", { name: "About these positions" });
+  await expect(info).toBeVisible();
+  await expect(info).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByText("Size of avatars is proportional to number of followers.")).toHaveCount(0);
   // Background galaxy shortcuts were removed for everyone (owner, 2026-12-07).
   await expect(page.locator(".distantGalaxy")).toHaveCount(0);
-  // Base header at <=520: brand row above the controls row (three-row grid).
-  if (width <= 520) {
-    const brand = (await page.locator(".appHeader__brand").boundingBox())!;
-    const ctrls = (await page.locator(".appHeader__controls").boundingBox())!;
-    expect(ctrls.y, `${label}: controls on their own row below the brand`).toBeGreaterThanOrEqual(brand.y + brand.height - 2);
-    await expect(page.locator(".appHeader__brandText")).toBeVisible();
+  // Compact phone header: brand text visually hidden but still accessible; brand,
+  // search, title and controls never overlap.
+  if (width <= 720) {
+    await expect(page.locator(".appHeader__brandText")).toHaveCount(1);
+    const box = async (sel: string) => (await page.locator(sel).first().boundingBox())!;
+    const parts = [await box(".appHeader__brand"), await box(".appHeader__search"), await box(".galaxyHeaderNav__trigger"), await box(".appHeader__controls")];
+    for (let i = 0; i < parts.length; i++)
+      for (let j = i + 1; j < parts.length; j++) {
+        const a = parts[i]!, b = parts[j]!;
+        const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+        const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+        expect(ox <= 0.5 || oy <= 0.5, `${label}: header parts ${i} and ${j} overlap`).toBe(true);
+      }
   }
   // Base fit: 176 px card reserve (public), bottom controls at right/bottom 18.
   const c = await canvasBox(page);
@@ -336,9 +347,11 @@ async function expectPublicPhone(page: Page, width: number, label: string) {
 }
 
 
-test.describe("original mobile layout for everyone", () => {
+// Same phone layout for everyone (no admin-only preview): horizontal clouds,
+// public fit, compact header and footer info button.
+test.describe("same mobile layout for everyone", () => {
   for (const admin of [false, true]) {
-    test(admin ? "zndtoshi keeps the original mobile layout" : "signed-out visitor keeps the original mobile layout", async ({ page }) => {
+    test(admin ? "zndtoshi gets the same mobile layout" : "signed-out visitor gets the same mobile layout", async ({ page }) => {
       await page.setViewportSize({ width: 390, height: 844 });
       await instrument(page);
       if (admin) await loginAdmin(page);
