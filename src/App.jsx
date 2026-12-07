@@ -81,7 +81,6 @@ import {
 } from "./config/proposals";
 import { computeSelectionDisplacement as computeLocalSelectionDisplacement } from "./utils/selectionDisplacement";
 import { SelectionTransitions } from "./utils/selectionTransitions";
-import { CLOUD_LABEL_FONT, placeCloudLabels } from "./utils/cloudLabels";
 import {
   stanceColor as presentationStanceColor,
   stanceLabel,
@@ -612,6 +611,23 @@ function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
 // Bumped to v3 with the follower-influence layout rollout so previously cached
 // production/experimental positions are recomputed with the refined layout.
 const LAYOUT_CACHE_KEY = "consensushealth:layout:v3";
+const CLUSTER_LABELS_PREF_KEY = "consensushealth:clusterLabels";
+const LEGEND_FONT = "700 11px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
+const LEGEND_DOT = 7;
+const LEGEND_GAP = 18;
+const LEGEND_TOP = 20; // first row baseline, px below the canvas top
+const LEGEND_LINE = 19;
+let legendMeasureCtx = null;
+function measureLegendText(text) {
+  try {
+    if (!legendMeasureCtx) legendMeasureCtx = document.createElement("canvas").getContext("2d");
+    legendMeasureCtx.font = LEGEND_FONT;
+    if ("letterSpacing" in legendMeasureCtx) legendMeasureCtx.letterSpacing = "1.2px";
+    return legendMeasureCtx.measureText(text).width;
+  } catch {
+    return text.length * 8;
+  }
+}
 
 function computeLayoutSignature(nodes, labelsMap, w, h, plebsMode, equalAvatarSizeEnabled) {
   const parts = nodes
@@ -1297,6 +1313,17 @@ export default function App() {
   );
   const [filterAriaStatus, setFilterAriaStatus] = useState("");
   const [equalAvatarSizeEnabled, setEqualAvatarSizeEnabled] = useState(false);
+  // "Cluster labels" option (stance name + count above each cluster). On by
+  // default; a per-browser preference.
+  const [clusterLabelsEnabled, setClusterLabelsEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem(CLUSTER_LABELS_PREF_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const clusterLabelsEnabledRef = useRef(clusterLabelsEnabled);
+  clusterLabelsEnabledRef.current = clusterLabelsEnabled;
   const [dimOthersEnabled] = useState(false);
   const [historyPlaybackPlaying, setHistoryPlaybackPlaying] = useState(false);
   const [historyPlaybackHasFinishedOnce, setHistoryPlaybackHasFinishedOnce] = useState(false);
@@ -3951,6 +3978,11 @@ export default function App() {
   const selectedHandleRef = useRef(null);
   const hoverRef = useRef(null);
   const regionRef = useRef(null);
+  // Cluster labels fade in after avatars land (intro).
+  // Cluster labels live on their own overlay canvas: fading them is a CSS
+  // opacity transition, so the fade never forces full graph repaints.
+  const labelCanvasRef = useRef(null);
+  const clusterLabelsHeldForIntroRef = useRef(false);
   const hoverRafScheduledRef = useRef(false);
   const hoverDrawHandleRef = useRef(null);
   const tooltipRef = useRef(null);
@@ -5910,6 +5942,8 @@ export default function App() {
     introBandLiftReleasePendingRef.current = true;
     syncHeadingOpacity(0);
     scheduleDraw();
+    // Every new avatar has landed: now bring the cluster labels in.
+    startClusterLabelFade();
   }
 
   function newStancesIntroTick() {
@@ -5968,7 +6002,21 @@ export default function App() {
     intro.rafId = requestAnimationFrame(newStancesIntroTick);
   }
 
+  // Labels stay hidden while we ask whether an intro will play (so they never
+  // flash, vanish for the intro, and come back). If none plays, fade them in;
+  // if one does, finishNewStancesIntro fades them in after the last landing.
   async function tryStartNewStancesIntro() {
+    try {
+      await tryStartNewStancesIntroInner();
+    } finally {
+      if (clusterLabelsHeldForIntroRef.current) {
+        clusterLabelsHeldForIntroRef.current = false;
+        if (!newStancesIntroRef.current.active) startClusterLabelFade();
+      }
+    }
+  }
+
+  async function tryStartNewStancesIntroInner() {
     const intro = newStancesIntroRef.current;
     if (intro.active) return;
     if (stanceListsViewEnabled || historyPlaybackRef.current.active) return;
@@ -6004,6 +6052,7 @@ export default function App() {
 
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     introFetchRef.current = { proposalId, controller, lockToken };
+    clusterLabelsHeldForIntroRef.current = true;
     const stillCurrent = () =>
       activeProposalIdRef.current === proposalId &&
       nodesProposalRef.current === proposalId &&
@@ -6414,6 +6463,7 @@ export default function App() {
     // frame rather than the previous question's avatars under the new header.
     if (!sceneOwnedByActiveQuestion()) {
       clearCanvasBitmap(ctx, canvas);
+      paintClusterLabels(cw, ch, dpr, false); // nor the previous question's legend
       return;
     }
 
@@ -6431,6 +6481,7 @@ export default function App() {
       ctx.drawImage(snap.canvas, 0, 0, cw, ch);
       drawIntroLandedNodesOnly(ctx);
       drawNewStancesOverlay(cw, ch, dpr);
+      paintClusterLabels(cw, ch, dpr, false);
       return;
     }
 
@@ -6461,6 +6512,8 @@ export default function App() {
         tx: fit.tx + camUser.panX,
         ty: fit.ty + camUser.panY,
       };
+      // Labels are on their own canvas: re-place them for the panned view.
+      paintClusterLabels(cw, ch, dpr, !historyPlaybackRef.current.active);
       if (isPerfDebugEnabled()) {
         perfInc("fastPanDrawCalls");
         if (dragFrameStart) perfRecordDragFrame(performance.now() - dragFrameStart);
@@ -6473,6 +6526,7 @@ export default function App() {
     // scale — CSS-pixel clearRect would only wipe a fraction of the canvas.
     clearCanvasBitmap(ctx, canvas);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintClusterLabels(cw, ch, dpr, false);
 
     if (!suppressStarfieldRef.current && isPerfDebugEnabled()) {
       perfSetMs("firstBackgroundPaintMs", perfNowSinceNav());
@@ -6568,7 +6622,13 @@ export default function App() {
       const blobH = Math.max(1, maxY - minY);
       // Fill the canvas below fixed card clearance, leaving a small footer margin;
       // this area never changes when an avatar/card/explanation is selected.
-      const cloudViewport = cloudFitViewport(ch, cw);
+      const baseViewport = cloudFitViewport(ch, cw);
+      // Keep the cluster legend (top, centred) clear of the avatars.
+      const legendH = computeClusterLegend(nodes, labels, cw).height;
+      const cloudViewport =
+        legendH > baseViewport.top
+          ? { top: legendH, height: Math.max(1, baseViewport.height - (legendH - baseViewport.top)) }
+          : baseViewport;
       const pad = 28;
       let nextFitScale = Math.min((cw - pad * 2) / blobW, (cloudViewport.height - pad * 2) / blobH) * 0.96;
       let maxNodeSide = 1;
@@ -7009,28 +7069,6 @@ export default function App() {
       ctx.restore();
     }
 
-    // Coin freeze captions are paint-only, in CSS pixels. They never participate
-    // in the simulation, fitting or selection displacement.
-    if (activeProposalRef.current?.id === "quantum-freeze" && !introActive && !playbackActive) {
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = CLOUD_LABEL_FONT;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.globalAlpha = 0.85;
-      const captions = placeCloudLabels(
-        frameAvatars.filter((a) => a.node).map((a) => ({
-          x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
-        })),
-        cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
-      );
-      for (const caption of captions) {
-        ctx.fillStyle = presentationStanceColor(activeProposalRef.current, caption.stance, "header");
-        ctx.fillText(caption.text, caption.x, caption.y);
-      }
-      ctx.restore();
-    }
-
     if (playbackActive && pb.currentHandle && (pb.phase === "hold" || pb.phase === "move")) {
       const nowOv = performance.now();
       const nh = normalizeHandle(pb.currentHandle);
@@ -7103,6 +7141,8 @@ export default function App() {
       }
     }
 
+    paintClusterLabels(cw, ch, dpr, !playbackActive);
+
     drawNewStancesOverlay(cw, ch, dpr);
 
     if (intro.captureSnapshotPending) {
@@ -7120,6 +7160,104 @@ export default function App() {
         setNewStancesUi((prev) => (prev.bandActive ? { ...prev, bandActive: false } : prev));
       });
     }
+  }
+
+  /**
+   * Fade the cluster labels in (after avatars land) over ~450ms: a CSS
+   * opacity transition on the label overlay canvas — no graph repaints.
+   */
+  function startClusterLabelFade() {
+    const el = labelCanvasRef.current;
+    if (el) {
+      el.style.transition = "none";
+      el.style.opacity = "0";
+      void el.offsetWidth; // commit the 0 before transitioning
+      el.style.transition = "opacity 450ms ease";
+      el.style.opacity = "1";
+    }
+    scheduleDraw();
+  }
+
+  /** Repaint (or clear) the label overlay for the current view. */
+  function paintClusterLabels(cw, ch, dpr, visible) {
+    const c = labelCanvasRef.current;
+    if (!c) return;
+    syncWrapperCanvas(c, cw, ch, dpr);
+    const lctx = c.getContext("2d");
+    if (!lctx) return;
+    clearCanvasBitmap(lctx, c);
+    if (visible) drawClusterLabels(lctx, nodesRef.current || [], labelsRef.current, cw, dpr);
+  }
+
+  /**
+   * Cluster legend: "● AGAINST · 412  ● NEUTRAL · 56  ● APPROVE · 200",
+   * centred just under the header in every layout (wrapping to a second row on
+   * narrow screens), so the colours are self-explanatory without selecting an
+   * avatar. Drawn on the label overlay canvas; the fit reserves room for it.
+   */
+  function computeClusterLegend(nodes, labels, cw) {
+    if (!clusterLabelsEnabledRef.current || !nodes?.length || stanceListsViewEnabled) {
+      return { rows: [], height: 0 };
+    }
+    const counts = { [STANCE.AGAINST]: 0, [STANCE.NEUTRAL]: 0, [STANCE.APPROVE]: 0 };
+    for (const n of nodes) {
+      const st = getNodeStance(n, labels);
+      if (st in counts) counts[st] += 1;
+    }
+    const names = stanceShortLabels(activeProposalRef.current);
+    const items = [STANCE.AGAINST, STANCE.NEUTRAL, STANCE.APPROVE]
+      .filter((st) => counts[st] > 0)
+      .map((st) => {
+        const text = `${String(names?.[st] || st).toUpperCase()} · ${counts[st].toLocaleString()}`;
+        return { stance: st, text, width: LEGEND_DOT + 6 + measureLegendText(text) };
+      });
+    const rows = [];
+    let row = [];
+    let rowW = 0;
+    const maxW = Math.max(60, cw - 24);
+    for (const it of items) {
+      const add = (row.length ? LEGEND_GAP : 0) + it.width;
+      if (row.length && rowW + add > maxW) {
+        rows.push({ items: row, width: rowW });
+        row = [];
+        rowW = 0;
+      }
+      rowW += (row.length ? LEGEND_GAP : 0) + it.width;
+      row.push(it);
+    }
+    if (row.length) rows.push({ items: row, width: rowW });
+    return { rows, height: rows.length ? LEGEND_TOP + (rows.length - 1) * LEGEND_LINE + 10 : 0 };
+  }
+
+  function drawClusterLabels(ctx, nodes, labels, cw, dpr) {
+    if (clusterLabelsHeldForIntroRef.current) return;
+    if (newStancesIntroRef.current.active || filterTransitionRef.current.active) return;
+    const legend = computeClusterLegend(nodes, labels, cw);
+    if (!legend.rows.length) return;
+    const proposal = activeProposalRef.current;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = LEGEND_FONT;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    if ("letterSpacing" in ctx) ctx.letterSpacing = "1.2px";
+    ctx.shadowColor = "rgba(2, 6, 23, 0.95)";
+    ctx.shadowBlur = 8;
+    legend.rows.forEach((row, ri) => {
+      let x = (cw - row.width) / 2;
+      const y = LEGEND_TOP + ri * LEGEND_LINE;
+      for (const it of row.items) {
+        ctx.fillStyle = stanceHeaderColor(it.stance, proposal);
+        ctx.globalAlpha = 0.95;
+        ctx.beginPath();
+        ctx.arc(x + LEGEND_DOT / 2, y - 4, LEGEND_DOT / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.92;
+        ctx.fillText(it.text, x + LEGEND_DOT + 6, y);
+        x += it.width + LEGEND_GAP;
+      }
+    });
+    ctx.restore();
   }
 
   function historyPlaybackResolvePlayable() {
@@ -8060,6 +8198,28 @@ export default function App() {
                   <span>Equal avatar size</span>
                   <span style={styles.optionsState}>{equalAvatarSizeEnabled ? "ON" : "OFF"}</span>
                 </label>
+                {!showOverview && !stanceListsViewEnabled ? (
+                  <label style={styles.optionsItem}>
+                    <input
+                      type="checkbox"
+                      checked={clusterLabelsEnabled}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setClusterLabelsEnabled(v);
+                        clusterLabelsEnabledRef.current = v;
+                        try {
+                          window.localStorage.setItem(CLUSTER_LABELS_PREF_KEY, v ? "1" : "0");
+                        } catch {
+                          /* private mode: keep the in-memory choice */
+                        }
+                        invalidatePanLayer();
+                        scheduleDraw();
+                      }}
+                    />
+                    <span>Stance legend</span>
+                    <span style={styles.optionsState}>{clusterLabelsEnabled ? "ON" : "OFF"}</span>
+                  </label>
+                ) : null}
                 <label style={styles.optionsItem}>
                   <input
                     type="checkbox"
@@ -8459,6 +8619,7 @@ export default function App() {
                 {filterAriaStatus}
               </div>
               <div ref={introPanelRef} className="newStancesPanel" aria-hidden="true" />
+              <canvas ref={labelCanvasRef} style={styles.labelCanvas} aria-hidden="true" />
               <canvas ref={introCanvasRef} style={styles.introCanvas} aria-hidden="true" />
               <div ref={introFlightLayerRef} className="newStancesFlightLayer" aria-hidden="true" />
               {(newStancesUi.headingOpacity > 0.01 || newStancesUi.bandActive) && (
@@ -9413,6 +9574,16 @@ const styles = {
     cursor: "pointer",
     position: "relative",
     zIndex: 2,
+  },
+  labelCanvas: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    width: "100%",
+    height: "100%",
+    display: "block",
+    pointerEvents: "none",
+    zIndex: 14,
   },
   introCanvas: {
     position: "absolute",
