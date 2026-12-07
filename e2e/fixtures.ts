@@ -6,6 +6,7 @@ import {
   type BrowserContext,
   type TestInfo,
 } from "@playwright/test";
+import { formatFailureDiagnostics, observeAppState, recordPageNetwork } from "./failureDiagnostics";
 
 /** RFC 5737 TEST-NET ranges for documentation / lab traffic. */
 const TEST_NET_PREFIXES = ["192.0.2", "198.51.100", "203.0.113"] as const;
@@ -82,6 +83,18 @@ export const test = base.extend<{ testClientIp: string }>({
   context: async ({ context, testClientIp }, use) => {
     await context.setExtraHTTPHeaders({ [CLIENT_IP_HEADER]: testClientIp });
     await use(context);
+  },
+  // Failure-only diagnostics for the test's page (see failureDiagnostics.ts):
+  // passing tests print nothing; behaviour, timeouts and assertions unchanged.
+  page: async ({ page }, use, testInfo) => {
+    const net = recordPageNetwork(page, Date.now());
+    await use(page);
+    if (testInfo.status !== testInfo.expectedStatus) {
+      const state = await observeAppState(page);
+      const report = formatFailureDiagnostics(testInfo.titlePath.slice(1).join(" › "), state, net);
+      console.log(report);
+      await testInfo.attach("failure-diagnostics", { body: report, contentType: "text/plain" });
+    }
   },
   request: async ({ playwright, testClientIp }, use, testInfo) => {
     const baseURL =
