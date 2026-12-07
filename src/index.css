@@ -2222,6 +2222,26 @@ html[data-browser="firefox"] .stanceGlow {
   transition: opacity 80ms linear;
 }
 
+/* Sparse, static stars behind the graph: no canvas redraw work or hit targets.
+   Fixed-size tiles keep the dots small and similarly sparse on phones. */
+.galaxySpaceBackdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 37px 61px, rgba(224, 235, 255, 0.28) 0.5px, transparent 1.2px),
+    radial-gradient(circle at 183px 29px, rgba(255, 255, 255, 0.18) 0.4px, transparent 1px),
+    radial-gradient(circle at 391px 113px, rgba(224, 235, 255, 0.32) 0.6px, transparent 1.4px),
+    radial-gradient(circle at 269px 192px, rgba(255, 255, 255, 0.22) 0.5px, transparent 1.1px),
+    radial-gradient(circle at 91px 281px, rgba(224, 235, 255, 0.24) 0.5px, transparent 1.2px),
+    radial-gradient(circle at 453px 327px, rgba(255, 255, 255, 0.18) 0.4px, transparent 1px),
+    radial-gradient(circle at 319px 389px, rgba(224, 235, 255, 0.30) 0.6px, transparent 1.3px),
+    radial-gradient(circle at 157px 417px, rgba(255, 255, 255, 0.20) 0.4px, transparent 1px);
+  background-size: 503px 449px;
+}
+
 .galaxyParallaxLayer {
   position: absolute;
   inset: -8%;

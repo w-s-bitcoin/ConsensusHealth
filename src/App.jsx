@@ -8100,6 +8100,7 @@ export default function App() {
       <div style={styles.main}>
         <div
           ref={setCanvasWrapRef}
+          className={!showOverview && !stanceListsViewEnabled ? "galaxySpaceBackdrop" : undefined}
           style={styles.canvasWrap}
         >
           {showOverview ? (
