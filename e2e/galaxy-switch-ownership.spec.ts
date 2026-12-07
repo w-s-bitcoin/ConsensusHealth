@@ -289,18 +289,25 @@ test.describe("galaxy switch ownership (desktop)", () => {
   test("sequential first-visit intros: the destination's frozen background is exactly its own frame", async ({ page }) => {
     test.setTimeout(120_000);
     await instrument(page);
+    const captures = () => page.evaluate(() => (window as unknown as { __snapStale: number[] }).__snapStale.length);
     await page.goto("/bip/460");
     await expect(header(page)).toHaveText("BIP460", { timeout: 30_000 });
-    // Source intro runs to completion (populates the reusable snapshot).
-    await expect(introHeading(page)).toBeVisible({ timeout: 20_000 });
+    // Source intro reaches its frozen phase (populates the reusable snapshot).
+    // Wait for the capture itself, not just a heading: on a slow runner the first
+    // intro is legitimately interrupted when the header settles and the canvas
+    // resizes (roster rebuild), then a fresh intro starts and completes. A
+    // heading that shows and goes away is therefore not proof of a capture.
+    await expect.poll(captures, { timeout: 30_000, message: "source intro captured its snapshot" }).toBeGreaterThan(0);
     await expect(introHeading(page)).toHaveCount(0, { timeout: 20_000 });
-    const firstCaptures = await page.evaluate(() => (window as unknown as { __snapStale: number[] }).__snapStale.length);
-    expect(firstCaptures, "source intro captured its snapshot").toBeGreaterThan(0);
+    const firstCaptures = await captures();
     const destCount = await rosterCount(page, "bip448");
     await resetFrames(page);
     await switchQuestion(page, "/bip/448");
     await expect(header(page)).toHaveText("BIP448", { timeout: 20_000 });
-    await expect(introHeading(page)).toBeVisible({ timeout: 20_000 });
+    // Same causal precondition for the destination's own intro.
+    await expect
+      .poll(captures, { timeout: 30_000, message: "destination intro captured its snapshot" })
+      .toBeGreaterThan(firstCaptures);
     await expect(introHeading(page)).toHaveCount(0, { timeout: 20_000 });
     const stale = await page.evaluate(() => (window as unknown as { __snapStale: number[] }).__snapStale);
     expect(stale.length, "destination intro captured its snapshot").toBeGreaterThan(firstCaptures);
