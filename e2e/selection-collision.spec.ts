@@ -140,7 +140,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1907, height: 931 
     const top = Math.min(...base.map((r) => centre(r).y - r.h));
     const bottom = Math.max(...base.map((r) => centre(r).y + r.h));
     const area = cloudFitViewport(box.height, viewport.width);
-    expect(Math.abs((top + bottom) / 2 - (box.y + area.top + area.height / 2))).toBeLessThan(1);
+    const centred = Math.abs((top + bottom) / 2 - (box.y + area.top + area.height / 2)) < 1;
+    if (viewport.width < 720) {
+      // Owner request (Rev 2): a width-limited phone cloud starts just below the
+      // card reserve (reserve + 28 px fit pad); a height-limited one is centred.
+      const topAligned = Math.abs(top - (box.y + area.top + 28)) < 1;
+      expect(topAligned || centred, `phone cloud placement (top ${top.toFixed(1)})`).toBe(true);
+    } else {
+      expect(centred).toBe(true);
+    }
     const highest = [...base].sort((a, b) => a.y - b.y)[0]!;
     await page.mouse.click(centre(highest).x, centre(highest).y);
     await parkPointer(page);

@@ -46,6 +46,32 @@ export function fitTranslationForBounds(input: {
   };
 }
 
+/**
+ * Narrow screens (< 720 px): when the fitted cloud is width-limited and leaves
+ * vertical slack, place its top just below the reserved selected-card area (plus
+ * the fit pad) instead of centring it, so phones do not show a large empty band
+ * above the cloud. Scale and relative layout are unchanged; only the vertical
+ * translation moves. Returns the fit's ty in canvas px (including the reserve).
+ */
+export function narrowFitTy(input: {
+  minY: number;
+  maxY: number;
+  fitScale: number;
+  centeredTy: number;
+  viewportTop: number;
+  viewportHeight: number;
+  width: number;
+  pad: number;
+}): number {
+  if (!(input.width < 720)) return input.centeredTy;
+  const blobPx = Math.max(0, input.maxY - input.minY) * input.fitScale;
+  const slack = input.viewportHeight - 2 * input.pad - blobPx;
+  if (!(slack > 0.5)) return input.centeredTy;
+  const topAligned = input.viewportTop + input.pad - input.minY * input.fitScale;
+  // Never lower than centring would place it.
+  return Math.min(input.centeredTy, topAligned);
+}
+
 /** Screen-space center of a fitted bbox (with optional user pan). */
 export function fittedBoundsScreenCenter(input: {
   minX: number;

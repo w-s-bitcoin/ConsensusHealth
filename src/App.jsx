@@ -174,6 +174,7 @@ import {
   defaultUserCamera,
   fitTranslationForBounds,
   cloudFitViewport,
+  narrowFitTy,
   observeContainerSize,
   sizeFromContainerRect,
 } from "./utils/galaxyViewport";
@@ -6595,6 +6596,18 @@ export default function App() {
         fitScale,
       }));
       fitTy += cloudViewport.top;
+      // Phones: a width-limited cloud sits just below the card reserve rather
+      // than centred in a tall empty area (scale and layout unchanged).
+      fitTy = narrowFitTy({
+        minY,
+        maxY,
+        fitScale,
+        centeredTy: fitTy,
+        viewportTop: cloudViewport.top,
+        viewportHeight: cloudViewport.height,
+        width: cw,
+        pad,
+      });
       frozenFitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy, cw, ch };
     }
 

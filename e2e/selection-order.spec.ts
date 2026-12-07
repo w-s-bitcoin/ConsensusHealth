@@ -9,6 +9,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { skipNewStancesIntro } from "./helpers";
+import { checkTransitionCoverage, type CovFrame, type CovWindow } from "./transitionCoverage";
 
 type Item = { src: string; x: number; y: number; w: number; h: number };
 type Frame = { t: number; items: Item[]; cam: number[] };
@@ -52,6 +53,14 @@ async function instrument(page: Page) {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+    // Actual click time, on the same (possibly fake) clock as the rAF timestamps.
+    window.addEventListener(
+      "click",
+      () => {
+        (window as unknown as { __lastClickT: number }).__lastClickT = performance.now();
+      },
+      true
+    );
   });
 }
 
@@ -85,11 +94,24 @@ function byIdentity(items: Item[]): Map<string, Item> {
   return new Map(items.filter((i) => !isPlaceholder(i.src) && count.get(i.src) === 1).map((i) => [i.src, i]));
 }
 
+/**
+ * Pages driven by Playwright's fake clock. `clock.install()` alone keeps time
+ * flowing at the real-time rate; once the test calls `clock.pauseAt()`, time
+ * (rAF, timers, performance.now) advances ONLY through `runFor`, so animation
+ * sampling no longer depends on host speed. Real rAF callbacks and real draws
+ * still run for every frame.
+ */
+const clocked = new WeakSet<Page>();
+async function wait(page: Page, ms: number) {
+  if (clocked.has(page)) await page.clock.runFor(ms);
+  else await page.waitForTimeout(ms);
+}
+
 async function settled(page: Page): Promise<Item[]> {
-  await page.waitForTimeout(650);
+  await wait(page, 650);
   let prev = JSON.stringify(await current(page));
   for (let k = 0; k < 25; k++) {
-    await page.waitForTimeout(120);
+    await wait(page, 120);
     const next = JSON.stringify(await current(page));
     if (next === prev) return JSON.parse(next);
     prev = next;
@@ -143,9 +165,15 @@ for (const vp of [
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await instrument(page);
+    // Fake clock for this scenario; it is paused (below) before recording, so
+    // every 16 ms of animation is sampled no matter how slow the runner is
+    // (replaces a raw frame-count floor).
+    await page.clock.install();
+    clocked.add(page);
     await page.goto("/bip/110");
     await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
-    await expect.poll(async () => (await current(page)).length, { timeout: 30_000 }).toBeGreaterThan(40);
+    for (let k = 0; k < 300 && (await current(page)).length <= 40; k++) await wait(page, 100);
+    expect((await current(page)).length, "cloud painted").toBeGreaterThan(40);
     await park(page);
     const baseItems = await settled(page);
     const base = byIdentity(baseItems);
@@ -181,6 +209,8 @@ for (const vp of [
      * (a card or overlay intercepting the click would fail here, not pass vacuously).
      */
     const handles: string[] = [];
+    // Page-clock time of each click (same clock as the rAF frame timestamps).
+    const clicks: Array<{ t: number; src: string }> = [];
     const cardHandle = async () =>
       ((await page.locator(".selectedUserCard__handle").textContent({ timeout: 5_000 }).catch(() => "")) || "").trim();
     const clickLive = async (target: Item) => {
@@ -188,24 +218,47 @@ for (const vp of [
       expect(live, `live portrait for ${target.src}`).toBeTruthy();
       const before = handles.at(-1) ?? "";
       await page.mouse.click(cx(live), cy(live));
+      // The actual DOM event time (same clock as the rAF frame timestamps),
+      // recorded by a capture listener — not Playwright's send time.
+      const t = await page.evaluate(() => (window as unknown as { __lastClickT: number }).__lastClickT);
+      clicks.push({ t, src: target.src });
       await expect.poll(cardHandle, { timeout: 5_000 }).not.toBe(before);
       handles.push(await cardHandle());
     };
 
+    // Freeze the fake clock: from here on time moves only through runFor().
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 20);
     await startRec(page);
     await clickLive(A); // small avatar grows
-    await page.waitForTimeout(700);
+    await wait(page, 700);
     await clickLive(B); // switch
-    await page.waitForTimeout(120);
+    await wait(page, 120);
     await clickLive(A); // rapid back, mid-transition
-    await page.waitForTimeout(90);
+    await wait(page, 90);
     await clickLive(B); // and again
-    await page.waitForTimeout(800);
+    await wait(page, 800);
     await clickLive(C);
     await park(page);
-    await page.waitForTimeout(900);
+    await wait(page, 900);
     const frames = await stopRec(page);
-    expect(frames.length).toBeGreaterThan(60);
+    // Transition-specific coverage (replaces a raw frame-count floor, which mostly
+    // counted idle frames): every grow/shrink segment is sampled at its start,
+    // without gaps, through intermediate sizes, monotonic, and the long windows
+    // settle (incoming plateau, outgoing back to its exact base size).
+    const sizeFrames: CovFrame[] = frames.map((f) => ({
+      t: f.t,
+      sizes: Object.fromEntries(f.items.filter((i) => base.has(i.src)).map((i) => [i.src, i.w])),
+    }));
+    const longWindow = [true, false, false, true, true]; // waits after each click: 700, 120, 90, 800, 900 ms
+    const windows: CovWindow[] = clicks.map((c, i) => ({
+      start: c.t,
+      end: i + 1 < clicks.length ? clicks[i + 1]!.t : frames.at(-1)!.t + 1,
+      incoming: c.src,
+      outgoing: i > 0 ? clicks[i - 1]!.src : null,
+      long: longWindow[i]!,
+      outgoingBase: i > 0 ? base.get(clicks[i - 1]!.src)?.w : undefined,
+    }));
+    expect(checkTransitionCoverage(sizeFrames, windows), "selection transitions covered frame by frame").toEqual([]);
     // Every click selected the intended portrait: A, B, A, B, C with three distinct accounts.
     expect(handles).toHaveLength(5);
     expect(new Set(handles).size, `distinct selections ${handles.join(" -> ")}`).toBe(3);
@@ -246,3 +299,45 @@ for (const vp of [
     await page.screenshot({ path: testInfo.outputPath(`order-${vp.name}-deselected.png`) });
   });
 }
+
+// The coverage gate itself must reject captures that would have passed a raw
+// frame-count floor: empty, frozen (idle frames only) and snapped transitions.
+test("transition coverage rejects empty, idle-only and snapped captures (no browser)", () => {
+  const win: CovWindow[] = [{ start: 0, end: 400, incoming: "a", outgoing: "b", long: true, outgoingBase: 10 }];
+  const animated: CovFrame[] = Array.from({ length: 25 }, (_, i) => {
+    const u = Math.min(1, i / 15);
+    return { t: i * 16, sizes: { a: 10 + 40 * u, b: 50 - 40 * u } };
+  });
+  expect(checkTransitionCoverage(animated, win)).toEqual([]);
+  expect(checkTransitionCoverage([], win).length, "empty capture").toBeGreaterThan(0);
+  const idle: CovFrame[] = Array.from({ length: 80 }, (_, i) => ({ t: i * 5, sizes: { a: 10, b: 50 } }));
+  expect(checkTransitionCoverage(idle, win).join(" | "), "80 idle frames").toMatch(/did not grow/);
+  const snapped: CovFrame[] = Array.from({ length: 25 }, (_, i) => ({ t: i * 16, sizes: { a: i < 3 ? 10 : 50, b: i < 3 ? 50 : 10 } }));
+  // Interrupting (short) window: one slow frame that progresses passes; a frame
+  // with no change (idle / ignored switch) or no frame at all fails.
+  const shortWin: CovWindow[] = [{ start: 100, end: 190, incoming: "a", outgoing: "b", long: false }];
+  const pre: CovFrame = { t: 95, sizes: { a: 30, b: 40 } };
+  expect(checkTransitionCoverage([pre, { t: 150, sizes: { a: 33, b: 37 } }], shortWin)).toEqual([]);
+  // Eased start: the incoming barely moves, but the outgoing visibly shrinks — acting.
+  expect(checkTransitionCoverage([pre, { t: 150, sizes: { a: 30.1, b: 37 } }], shortWin)).toEqual([]);
+  // Ignored switch: nothing changes.
+  expect(checkTransitionCoverage([pre, { t: 150, sizes: { a: 30, b: 40 } }], shortWin).join(" | ")).toMatch(/did not act/);
+  // One-frame lag (previous motion continues), then the switch acts: passes.
+  expect(checkTransitionCoverage([pre, { t: 120, sizes: { a: 29, b: 41 } }, { t: 150, sizes: { a: 31, b: 38 } }], shortWin)).toEqual([]);
+  // Reversal after the turning point fails.
+  expect(
+    checkTransitionCoverage([pre, { t: 120, sizes: { a: 29, b: 41 } }, { t: 140, sizes: { a: 32, b: 38 } }, { t: 160, sizes: { a: 30, b: 39 } }], shortWin).join(" | ")
+  ).toMatch(/reversed/);
+  expect(checkTransitionCoverage([pre], shortWin).join(" | ")).toMatch(/no frame inside/);
+  expect(checkTransitionCoverage(snapped, win).join(" | "), "snap").toMatch(/snapped/);
+  // A host stall that drops frames mid-transition is NOT a failure on its own…
+  const stalled = animated.filter((_, i) => i < 3 || i > 9);
+  expect(checkTransitionCoverage(stalled, win), "stall with some mid-way frames").toEqual([]);
+  // …but reversing direction (a real animation defect) is.
+  const reversed = animated.map((f, i) => (i === 8 ? { t: f.t, sizes: { a: 12, b: 48 } } : f));
+  expect(checkTransitionCoverage(reversed, win).join(" | "), "reversal").toMatch(/reversed/);
+  // Outgoing that never returns to base in a long window fails.
+  const stuck = animated.map((f) => ({ t: f.t, sizes: { a: f.sizes.a!, b: Math.max(20, f.sizes.b!) } }));
+  expect(checkTransitionCoverage(stuck, win).join(" | "), "outgoing stuck").toMatch(/base size/);
+  expect(checkTransitionCoverage(animated, []), "no windows").toEqual(["no transition windows"]);
+});

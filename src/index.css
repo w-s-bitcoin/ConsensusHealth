@@ -513,6 +513,7 @@ button:focus-visible {
   .appHeader .galaxyHeaderNav__selector {
     min-width: 0;
     width: 100%;
+    max-width: none;
   }
 
   .appHeader .galaxyHeaderNav__trigger {
@@ -521,9 +522,11 @@ button:focus-visible {
   }
 
   .appHeader .galaxyHeaderNav__description {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: none;
     font-size: 9px;
     min-width: 0;
   }
@@ -536,7 +539,8 @@ button:focus-visible {
   }
 
   .appHeader .galaxyHeaderNav__description {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
+    margin: 0;
   }
 
   .appHeader .galaxyHeaderNav__github {
@@ -561,6 +565,31 @@ button:focus-visible {
     left: 50% !important;
     top: 50%;
     transform: translate(-50%, -50%) !important;
+    width: var(--ch-header-title-w, 128px);
+  }
+
+  /* The title shares the controls row, but its explanation gets the full row
+     underneath. Keep it in normal flow so long BIP descriptions wrap and grow
+     the header rather than clipping or overlapping the selected-user card. */
+  .appHeader.appHeader--mobileInline:has(.galaxyHeaderNav) {
+    grid-template-areas:
+      "brand search controls"
+      "center center center";
+  }
+
+  .appHeader.appHeader--mobileInline .appHeader__center:has(.galaxyHeaderNav) {
+    position: relative !important;
+    left: auto !important;
+    top: auto;
+    transform: none !important;
+    width: 100%;
+  }
+
+  .appHeader.appHeader--mobileInline .galaxyHeaderNav__trigger {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    transform: translateX(-50%);
     width: var(--ch-header-title-w, 128px);
   }
 }

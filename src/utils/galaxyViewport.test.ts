@@ -246,3 +246,22 @@ test("canvas bitmap equals CSS size × DPR for 1280×659 wrapper", () => {
   // Stale full-window 720h would produce 900 bitmap height — must not be used.
   assert.notEqual(Math.floor(720 * dpr), Math.floor(ch * dpr));
 });
+
+import { narrowFitTy } from "./galaxyViewport.js";
+
+test("narrow, width-limited cloud sits just below the card reserve; scale unchanged", () => {
+  const base = { minY: 100, maxY: 300, fitScale: 1.2, viewportTop: 176, viewportHeight: 560, pad: 28 };
+  // Centred placement (what fitTranslationForBounds + reserve gives).
+  const centeredTy = 560 / 2 - 200 * 1.2 + 176;
+  const ty = narrowFitTy({ ...base, centeredTy, width: 390 });
+  // The cloud's top lands exactly at reserve + pad.
+  assert.equal(100 * 1.2 + ty, 176 + 28);
+  assert.ok(ty < centeredTy, "moved up");
+  // Wide screens keep the centred placement.
+  assert.equal(narrowFitTy({ ...base, centeredTy, width: 1280 }), centeredTy);
+  // Height-limited (no slack): unchanged.
+  const tall = { ...base, maxY: 100 + (560 - 56) / 1.2 };
+  assert.equal(narrowFitTy({ ...tall, centeredTy: 77, width: 390 }), 77);
+  // Never pushed lower than centring.
+  assert.ok(narrowFitTy({ ...base, centeredTy: 0, width: 390 }) <= 0);
+});

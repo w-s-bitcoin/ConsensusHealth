@@ -120,6 +120,58 @@ test.describe("mobile footer info button", () => {
   });
 });
 
+test.describe("initial phone cloud position", () => {
+  test("a width-limited phone cloud sits just below the card reserve, not centred in empty space", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __rects: Array<{ y: number; h: number }> };
+      w.__rects = [];
+      let cur: Array<{ y: number; h: number }> | null = null;
+      const isMain = (c: HTMLCanvasElement) => c.isConnected && c.style.touchAction === "none";
+      const P = CanvasRenderingContext2D.prototype;
+      const clear = P.clearRect;
+      const draw = P.drawImage as unknown as (this: CanvasRenderingContext2D, ...a: unknown[]) => void;
+      P.clearRect = function (...a: Parameters<typeof clear>) {
+        if (isMain(this.canvas) && a[0] === 0 && a[1] === 0) {
+          if (cur && cur.length) w.__rects = cur;
+          cur = [];
+        }
+        return clear.apply(this, a);
+      };
+      (P as unknown as { drawImage: unknown }).drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
+        if (cur && isMain(this.canvas) && a[0] instanceof HTMLImageElement && a.length === 5) {
+          const t = this.getTransform();
+          const r = this.canvas.getBoundingClientRect();
+          const dpr = this.canvas.width / r.width;
+          const v = a as [unknown, number, number, number, number];
+          cur.push({ y: r.top + (v[2] * t.d + t.f) / dpr, h: (v[4] * t.d) / dpr });
+        }
+        return draw.apply(this, a);
+      };
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, "/bip/110", "BIP110");
+    let prev = "";
+    await expect
+      .poll(async () => {
+        const s = JSON.stringify(await page.evaluate(() => (window as unknown as { __rects: unknown[] }).__rects.length));
+        const same = s === prev && s !== "0";
+        prev = s;
+        return same;
+      }, { timeout: 30_000, intervals: [400] })
+      .toBe(true);
+    const rects = await page.evaluate(() => (window as unknown as { __rects: Array<{ y: number; h: number }> }).__rects);
+    const c = (await page.locator("canvas[style*='touch-action: none']").first().boundingBox())!;
+    const top = Math.min(...rects.map((r) => r.y));
+    const bottom = Math.max(...rects.map((r) => r.y + r.h));
+    const reserveTop = c.y + 176 + 28; // card reserve (cloudFitViewport) + fit pad
+    expect(top, "cloud starts just below the card reserve").toBeGreaterThanOrEqual(reserveTop - 1);
+    expect(top, "…and not lower than a few px under it").toBeLessThanOrEqual(reserveTop + 12);
+    const above = top - (c.y + 176);
+    const below = c.y + c.height - bottom;
+    expect(above, "no larger empty band above the cloud than below it").toBeLessThanOrEqual(below + 1);
+  });
+});
+
 /** Header parts never overlap, nothing scrolls horizontally, everything is inside. */
 async function expectHeaderSound(page: Page, width: number, label: string) {
   const header = (await page.locator(".appHeader").boundingBox())!;
@@ -181,6 +233,56 @@ test.describe("compact mobile header", () => {
       // Desktop: no mobile class.
       await page.setViewportSize({ width: 1280, height: 800 });
       await expect(page.locator(".appHeader.appHeader--mobileInline")).toHaveCount(0);
+    });
+  }
+
+  for (const signedIn of [false, true]) {
+    test(`${signedIn ? "signed in" : "signed out"}: the question description is fully readable in both header modes (long BIP copy)`, async ({ page }) => {
+      test.setTimeout(120_000);
+      if (signedIn) {
+        await mockOAuthLogin(page, { e2eUser: "mcr_desc_reader_with_long_handle", path: "/bip/448" });
+        await page.getByRole("button", { name: "Not now" }).first().click({ timeout: 10_000 }).catch(() => undefined);
+      }
+      const modes = new Set<boolean>();
+      for (const width of [320, 360, 390, 430, 520, 720]) {
+        await page.setViewportSize({ width, height: 844 });
+        await open(page, "/bip/448", "BIP448");
+        await page.waitForTimeout(150);
+        const desc = page.locator(".galaxyHeaderNav__description");
+        await expect(desc).toBeVisible();
+        const m = await desc.evaluate((el) => {
+          const cs = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          const full = (el.textContent || "").trim();
+          return {
+            textOverflow: cs.textOverflow,
+            whiteSpace: cs.whiteSpace,
+            overflowX: el.scrollWidth - el.clientWidth,
+            overflowY: el.scrollHeight - el.clientHeight,
+            left: r.left,
+            right: r.right,
+            len: full.length,
+          };
+        });
+        const label = `${signedIn ? "in" : "out"} ${width}`;
+        expect(m.len, `${label}: long BIP description`).toBeGreaterThan(60);
+        expect(m.textOverflow, `${label}: no ellipsis`).not.toBe("ellipsis");
+        expect(m.overflowX, `${label}: nothing cut horizontally`).toBeLessThanOrEqual(1);
+        expect(m.overflowY, `${label}: nothing cut vertically`).toBeLessThanOrEqual(1);
+        expect(m.left, `${label}: inside the viewport`).toBeGreaterThanOrEqual(-0.5);
+        expect(m.right, `${label}: inside the viewport`).toBeLessThanOrEqual(width + 0.5);
+        // Its own line below the title/controls: never overlapping them.
+        const d = (await desc.boundingBox())!;
+        for (const sel of [".galaxyHeaderNav__trigger", ".appHeader__controls", ".appHeader__brand", ".appHeader__search"]) {
+          const b = (await page.locator(sel).first().boundingBox())!;
+          const ox = Math.min(d.x + d.width, b.x + b.width) - Math.max(d.x, b.x);
+          const oy = Math.min(d.y + d.height, b.y + b.height) - Math.max(d.y, b.y);
+          expect(ox <= 0.5 || oy <= 0.5, `${label}: description overlaps ${sel}`).toBe(true);
+        }
+        modes.add((await page.locator(".appHeader.appHeader--mobileInline").count()) > 0);
+      }
+      // Both layouts were exercised across the widths (or the set is reported).
+      test.info().annotations.push({ type: "header modes", description: [...modes].map((m) => (m ? "inline" : "two-row")).join(",") });
     });
   }
 
