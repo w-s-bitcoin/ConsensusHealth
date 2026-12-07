@@ -120,7 +120,7 @@ import { scheduleFocusRestore } from "./utils/scheduleFocusRestore";
 import { fetchAccessibleProposals } from "./api/proposals";
 import { ConsensusOverview } from "./components/ConsensusOverview";
 import { usePrefersReducedMotion } from "./hooks/usePrefersReducedMotion";
-import { layoutEqualSizeGrid } from "./utils/equalSizeGrid";
+import { layoutEqualSizeGrid, layoutEqualSizeGridStacked } from "./utils/equalSizeGrid";
 import { followersForAvatarSize } from "./utils/avatarSize";
 import { formatXJoinDate } from "./utils/xJoinDate";
 import {
@@ -175,6 +175,7 @@ import {
   fitTranslationForBounds,
   cloudFitViewport,
   narrowFitTy,
+  phonePortraitFitViewport,
   observeContainerSize,
   sizeFromContainerRect,
 } from "./utils/galaxyViewport";
@@ -482,7 +483,76 @@ function createStanceZoneSprite(color, radius, alpha) {
  * lopsided the counts are, and is screen-width independent (the fit step scales
  * it to the viewport), so phone and desktop stay consistent.
  */
-function computeStanceRegions(nodes, labels, width) {
+/**
+ * The graph's force layout (regions + forces), shared by the live layout and
+ * the background precompute of the other phone orientation. `regionRef` is the
+ * simulation-space region ref the forces read; it is set here. The simulation
+ * is returned stopped; callers tick it themselves.
+ */
+function buildLayoutSimulation(
+  nodes,
+  { lw, lh, regionRef, labelsRef, plebsMode, useInfluenceLayout, isFirefox, transposed, wide, regionOpts }
+) {
+  const regions = computeStanceRegions(nodes, labelsRef.current, lw, regionOpts);
+  regionRef.current = regions;
+  const stanceCenterX = regions
+    ? (d) => regions.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? lw / 2
+    : () => lw / 2;
+
+  const influenceBounds = useInfluenceLayout ? computeFollowerInfluenceBounds(nodes) : null;
+  const getNodeInfluence = (d) =>
+    influenceBounds ? followerInfluence(d.followers ?? 0, influenceBounds.minLog, influenceBounds.maxLog) : 0;
+  const baseAnchorStrength = plebsMode ? (isFirefox ? 0.01 : 0.013) : isFirefox ? 0.012 : 0.016;
+  const anchorStrength = useInfluenceLayout
+    ? baseAnchorStrength * INFLUENCE_LAYOUT_STANCE_ANCHOR_MUL
+    : baseAnchorStrength;
+
+  const sim = forceSimulation(nodes)
+    .alpha(1)
+    .alphaDecay(0.08)
+    .velocityDecay(0.4)
+    .force("center", forceCenter(lw / 2, lh / 2))
+    // Plebs mode uses denser per-stance blobs by relaxing hard X bounds and using slightly stronger packing.
+    .force("stanceX", forceX(stanceCenterX).strength(plebsMode ? 0.075 : 0.11))
+    .force("stanceAnchor", forceStanceAnchor(regionRef, labelsRef, anchorStrength))
+    .force("stanceBounds", plebsMode ? null : forceStanceBounds(regionRef, labelsRef, 0.07))
+    // Transposed: pullY sets each band's on-screen width. Pull about twice as
+    // hard as landscape so the stacked bands come out a little wider than
+    // tall — matching a phone's aspect so the column fills width and height.
+    .force("pullY", forceY(lh / 2).strength(transposed ? 0.065 : wide ? 0.36 : plebsMode ? 0.06 : 0.03))
+    .force("charge", forceManyBody().strength(plebsMode ? -6 : -4))
+    .force(
+      "collide",
+      forceCollide((d) => {
+        const base = Math.sqrt(2) * d.half + 0.6;
+        if (!useInfluenceLayout || !influenceBounds) return base;
+        return base * collisionRadiusMultiplier(getNodeInfluence(d));
+      }).iterations(plebsMode ? 3 : 2)
+    );
+
+  sim.force(
+    "influenceCenter",
+    useInfluenceLayout
+      ? createForceInfluenceCenterBias(
+          () => regionRef.current,
+          () => labelsRef.current,
+          (node, labelsMap) => getNodeStance(node, labelsMap),
+          getNodeInfluence,
+          lh
+        )
+      : null
+  );
+  sim.stop();
+  return { sim, regions, stanceCenterX };
+}
+
+/**
+ * `packing` is the assumed blob density and `gapMul` scales the gap between
+ * clusters. The stacked portrait layout passes a looser packing (the collision
+ * radii need more room than 0.62) so a cluster fits its region along the
+ * stacking axis instead of spilling sideways into a wide strip.
+ */
+function computeStanceRegions(nodes, labels, width, { packing = 0.62, gapMul = 0.5, minGap = 12 } = {}) {
   if (!nodes || nodes.length === 0) return null;
   let redArea = 0, greyArea = 0, greenArea = 0;
   for (const d of nodes) {
@@ -497,7 +567,7 @@ function computeStanceRegions(nodes, labels, width) {
   const mid = width / 2;
   // Radius of a loosely packed blob whose members total `area` px² (random
   // circle packing ~0.62 density), i.e. cluster half-width in world px.
-  const radiusOf = (area) => (area > 0 ? Math.sqrt(area / 0.62 / Math.PI) : 0);
+  const radiusOf = (area) => (area > 0 ? Math.sqrt(area / packing / Math.PI) : 0);
   const rRed = radiusOf(redArea);
   const rGrey = radiusOf(greyArea);
   const rGreen = radiusOf(greenArea);
@@ -505,7 +575,7 @@ function computeStanceRegions(nodes, labels, width) {
   const activeCount = Math.max(1, [rRed, rGrey, rGreen].filter((r) => r > 0).length);
   const avgRadius = (rRed + rGrey + rGreen) / activeCount;
   // Visible separation between adjacent clusters, scaled to cluster size.
-  const gap = Math.max(Math.max(12, width * 0.012), avgRadius * 0.5);
+  const gap = Math.max(Math.max(minGap, width * 0.012), avgRadius * gapMul);
 
   // Equal-gap, group-centered placement (derivation keeps both gaps == `gap`):
   //   against | gap | neutral | gap | approve
@@ -611,28 +681,92 @@ function normalizeIslandEdgeGaps(nodes, labelsMap, minGap = 18, blend = 0.45) {
 // size, the viewport, and the layout-affecting modes.
 // Bumped to v3 with the follower-influence layout rollout so previously cached
 // production/experimental positions are recomputed with the refined layout.
-const LAYOUT_CACHE_KEY = "consensushealth:layout:v3";
+// One definition of the phone layouts, shared with index.css: the stacked
+// layout and the phone UI (galaxy banner, compact header, info-button
+// disclaimer) always switch together — including narrow upright desktop
+// windows, which behave like a phone held upright.
+const PHONE_PORTRAIT_MQ = "(max-width: 600px) and (max-aspect-ratio: 3/4)";
+const PHONE_LANDSCAPE_MQ = "(max-height: 500px) and (orientation: landscape)";
+function mediaMatches(query) {
+  try {
+    return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  } catch {
+    return false;
+  }
+}
+// minGap leaves room between stacked bands.
+const PORTRAIT_REGION_OPTS = { packing: 0.42, gapMul: 0.28, minGap: 40 };
+// Short landscape (phone on its side): same looser packing so clusters spread
+// across the width instead of standing as narrow columns.
+const WIDE_REGION_OPTS = { packing: 0.16, gapMul: 0.3, minGap: 36 };
 
-function computeLayoutSignature(nodes, labelsMap, w, h, plebsMode, equalAvatarSizeEnabled) {
+// v4: portrait phones stack the stance clusters vertically (transposed layout).
+const LAYOUT_CACHE_KEY = "consensushealth:layout:v7";
+// Several layouts are kept (most recent first) so switching back to a galaxy or
+// rotating a phone back to an orientation reuses its settled positions.
+const LAYOUT_CACHE_MAX_ENTRIES = 8;
+
+/**
+ * Portrait phones stack the stance clusters top-to-bottom instead of squeezing
+ * three tall columns side by side. Rather than teaching every force an axis, the
+ * force layout runs unchanged in a virtual space with width/height swapped, and
+ * node coordinates are transposed into that space for the run and back after.
+ */
+function transposeNodePositions(nodes) {
+  for (const n of nodes) {
+    const x = n.x;
+    n.x = n.y;
+    n.y = x;
+    const vx = n.vx;
+    n.vx = n.vy;
+    n.vy = vx;
+  }
+}
+
+/** Screen-space regions for a transposed layout: clusters share x, differ in y. */
+function transposedDisplayRegions(simRegions, w) {
+  if (!simRegions) return null;
+  return {
+    ...simRegions,
+    transposed: true,
+    stanceCenterY: { ...simRegions.stanceCenterX },
+    stanceCenterX: {
+      [STANCE.AGAINST]: w / 2,
+      [STANCE.NEUTRAL]: w / 2,
+      [STANCE.APPROVE]: w / 2,
+    },
+  };
+}
+
+function computeLayoutSignature(nodes, labelsMap, w, h, plebsMode, equalAvatarSizeEnabled, layoutMode = "") {
   const parts = nodes
     .map((n) => `${normalizeHandle(n.handle)}:${getNodeStance(n, labelsMap)}:${Math.round(n.side)}`)
     .sort();
   const str = parts.join("|");
   let hash = 0;
   for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) | 0;
-  return `${hash}|${nodes.length}|${Math.round(w)}x${Math.round(h)}|${plebsMode ? 1 : 0}|${equalAvatarSizeEnabled ? 1 : 0}`;
+  // Phone layouts (stacked portrait / wide landscape) are keyed by orientation,
+  // not exact pixels: the fit rescales them, and a phone's canvas height moves
+  // with the URL bar, which would otherwise miss the cache on every rotation.
+  const dims =
+    layoutMode === "portrait" || layoutMode === "wide" ? layoutMode : `${Math.round(w)}x${Math.round(h)}`;
+  return `${hash}|${nodes.length}|${dims}|${plebsMode ? 1 : 0}|${equalAvatarSizeEnabled ? 1 : 0}`;
+}
+
+function readLayoutCacheEntries() {
+  try {
+    const raw = localStorage.getItem(LAYOUT_CACHE_KEY);
+    if (!raw) return [];
+    const obj = JSON.parse(raw);
+    return Array.isArray(obj?.entries) ? obj.entries.filter((e) => e && e.sig && e.pos) : [];
+  } catch {
+    return [];
+  }
 }
 
 function loadLayoutPositions(signature) {
-  try {
-    const raw = localStorage.getItem(LAYOUT_CACHE_KEY);
-    if (!raw) return null;
-    const obj = JSON.parse(raw);
-    if (!obj || obj.sig !== signature || !obj.pos) return null;
-    return obj.pos;
-  } catch {
-    return null;
-  }
+  const hit = readLayoutCacheEntries().find((e) => e.sig === signature);
+  return hit ? hit.pos : null;
 }
 
 function saveLayoutPositions(signature, nodes) {
@@ -644,7 +778,20 @@ function saveLayoutPositions(signature, nodes) {
         pos[h] = [Math.round(n.x * 100) / 100, Math.round(n.y * 100) / 100];
       }
     }
-    localStorage.setItem(LAYOUT_CACHE_KEY, JSON.stringify({ sig: signature, pos, ts: Date.now() }));
+    // One-time cleanup of superseded cache formats (v3 is what production wrote).
+    for (const old of ["v3", "v4", "v5", "v6"]) localStorage.removeItem(`consensushealth:layout:${old}`);
+    const entries = readLayoutCacheEntries().filter((e) => e.sig !== signature);
+    entries.unshift({ sig: signature, pos, ts: Date.now() });
+    let keep = entries.slice(0, LAYOUT_CACHE_MAX_ENTRIES);
+    // Storage full: drop the oldest layouts until it fits (or give up quietly).
+    while (keep.length) {
+      try {
+        localStorage.setItem(LAYOUT_CACHE_KEY, JSON.stringify({ entries: keep }));
+        break;
+      } catch {
+        keep = keep.slice(0, -1);
+      }
+    }
   } catch {
     // storage full/unavailable: skip caching, layout still works
   }
@@ -1297,6 +1444,26 @@ export default function App() {
   );
   const [filterAriaStatus, setFilterAriaStatus] = useState("");
   const [equalAvatarSizeEnabled, setEqualAvatarSizeEnabled] = useState(false);
+  // Portrait phones: stack the against / neutral / approve clusters vertically
+  // (see transposeNodePositions). The equal-size grid and stance lists keep
+  // their own column layouts.
+  // Re-evaluated on every render; a resize always re-renders (w/h state).
+  const layoutTransposed =
+    !equalAvatarSizeEnabled && !stanceListsViewEnabled && w > 0 && mediaMatches(PHONE_PORTRAIT_MQ);
+  // Phones on their side: a short, wide canvas. Flatten the clusters so they
+  // fill the width rather than being limited by the height.
+  const layoutWide =
+    !layoutTransposed && !equalAvatarSizeEnabled && !stanceListsViewEnabled && h > 0 && mediaMatches(PHONE_LANDSCAPE_MQ);
+  const layoutRegionOpts = layoutTransposed ? PORTRAIT_REGION_OPTS : layoutWide ? WIDE_REGION_OPTS : undefined;
+  // Equal-size grid on a narrow upright screen: stack the stance bands
+  // vertically instead of squeezing three column blocks side by side.
+  const equalGridStacked = equalAvatarSizeEnabled && !stanceListsViewEnabled && w > 0 && mediaMatches(PHONE_PORTRAIT_MQ);
+  const layoutEqualGrid = (list, labelsMap) =>
+    equalGridStacked
+      ? // Lay out for the phone fit area (see cloudViewport in draw) so the
+        // fit doesn't shrink it and squeeze the label gutters between bands.
+        layoutEqualSizeGridStacked(list, labelsMap, w, Math.max(10, phonePortraitFitViewport(h).height))
+      : layoutEqualSizeGrid(list, labelsMap, w, h);
   const [dimOthersEnabled] = useState(false);
   const [historyPlaybackPlaying, setHistoryPlaybackPlaying] = useState(false);
   const [historyPlaybackHasFinishedOnce, setHistoryPlaybackHasFinishedOnce] = useState(false);
@@ -3340,7 +3507,10 @@ export default function App() {
         !stanceListsViewEnabled &&
         (showClusterHalo || (useBreathingHalo && !readReducedMotionPreference())),
       isCameraInteracting: () => cameraInteractingRef.current,
-      isIntroFrozen: () => Boolean(newStancesIntroRef.current.graphFrozen),
+      // Also paused while a rotation holds/animates: the tween drives its own
+      // frames, and idle redraws during the hold starved the layout compute.
+      isIntroFrozen: () =>
+        Boolean(newStancesIntroRef.current.graphFrozen) || relayoutTweenRef.current.phase !== "idle",
       scheduleDraw: () => cameraInteractApiRef.current.scheduleDraw(),
     });
     scheduler.start();
@@ -3408,6 +3578,11 @@ export default function App() {
       forceClearHoverUi();
       onNodeRosterRebuilt();
       clearCanvasNow();
+      // A pending rotation hold/tween or background other-orientation
+      // precompute belongs to the previous question's roster.
+      cancelRelayoutTween();
+      cancelOrientationPrecompute();
+      lastLayoutRef.current.complete = false;
     }
     (async () => {
       try {
@@ -3951,6 +4126,25 @@ export default function App() {
   const selectedHandleRef = useRef(null);
   const hoverRef = useRef(null);
   const regionRef = useRef(null);
+  // Regions in the force simulation's own space (differs from regionRef only for
+  // the transposed portrait layout). Forces read this one.
+  const simRegionRef = useRef(null);
+  // True while nodes hold transposed (simulation-space) coordinates.
+  const nodesInSimSpaceRef = useRef(false);
+  // Rotation relayout animation. "hold": the new layout is computing; keep
+  // painting every avatar at its last on-screen spot (`from`: key -> screen
+  // box). "tween": ease each avatar from there to its new spot (`nodeFrom`:
+  // node -> world start + size ratio) under a frozen fit.
+  const relayoutTweenRef = useRef({ phase: "idle", from: null, nodeFrom: null, startAt: 0, dur: 0, t: 0, raf: 0 });
+  const layoutModeRef = useRef("");
+  // Last completed full layout: lets small canvas resizes (phone URL bar,
+  // header reflow) refit instead of re-running the force layout, which also
+  // interrupted a running "New since your last visit" flight mid-air.
+  const lastLayoutRef = useRef({ key: "", w: 0, h: 0, complete: false });
+  // Background layout of the *other* phone orientation, so rotating is instant.
+  const precomputeRef = useRef({ token: 0, timer: 0, idle: 0 });
+  // Set while beginRelayoutTween only needs the final fit, not a paint.
+  const fitOnlyDrawRef = useRef(false);
   const hoverRafScheduledRef = useRef(false);
   const hoverDrawHandleRef = useRef(null);
   const tooltipRef = useRef(null);
@@ -4238,12 +4432,141 @@ export default function App() {
     }
     if (w < 10 || h < 10) return;
 
+    const fullLayoutKey = [
+      accountsProposalRef.current,
+      visibleMembershipKey,
+      plebsMode ? 1 : 0,
+      equalAvatarSizeEnabled ? 1 : 0,
+      useInfluenceLayout ? 1 : 0,
+      equalAvatarSizeEnabled
+        ? equalGridStacked
+          ? "grid-stacked"
+          : "grid"
+        : layoutTransposed
+          ? "portrait"
+          : layoutWide
+            ? "wide"
+            : "normal",
+    ].join("|");
+    {
+      const last = lastLayoutRef.current;
+      const near = (a, b, tol) => b > 0 && Math.abs(a - b) / b <= tol;
+      if (
+        last.complete &&
+        last.key === fullLayoutKey &&
+        (nodesRef.current || []).length > 0 &&
+        near(w, last.w, 0.2) &&
+        near(h, last.h, 0.25)
+      ) {
+        // Same people, same orientation, slightly different canvas: the fit
+        // rescales the settled layout; no new simulation, no interrupted intro.
+        frozenFitRef.current = null;
+        invalidatePanLayer();
+        scheduleDraw();
+        return undefined;
+      }
+      cancelOrientationPrecompute();
+      last.complete = false;
+      last.key = fullLayoutKey;
+      last.w = w;
+      last.h = h;
+    }
+
     const base = getBase();
     const baseNoSlash = base.replace(/\/$/, "");
     const missingSrc = canonicalAvatarSrc(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
     const avatarSrc = (a) => resolveAvatarUrlForAccount(a, baseNoSlash, missingSrc);
 
     const prevNodes = nodesRef.current || [];
+    // Rotation (portrait <-> landscape layout change) on the same roster:
+    // remember where each avatar is on screen so the new layout animates in.
+    const layoutMode = equalAvatarSizeEnabled
+      ? equalGridStacked
+        ? "grid-stacked"
+        : "grid"
+      : layoutTransposed
+        ? "portrait"
+        : layoutWide
+          ? "wide"
+          : "normal";
+    const prevLayoutMode = layoutModeRef.current;
+    layoutModeRef.current = layoutMode;
+    {
+      const tw = relayoutTweenRef.current;
+      const sameRoster =
+        prevNodes.length > 0 && nodesProposalRef.current && nodesProposalRef.current === accountsProposalRef.current;
+      const modeChanged = Boolean(prevLayoutMode) && prevLayoutMode !== layoutMode;
+      // A pure relayout (rotation / resize: same galaxy, same visible people)
+      // must not replay "New since your last visit". The rebuild below would
+      // interrupt a running intro and release its once-per-visit lock, so the
+      // intro restarted after every rotation. Count it as seen instead.
+      if (sameRoster && prevFilterMembershipKeyRef.current === visibleMembershipKey) {
+        settleNewStancesIntroAsSeen();
+      }
+      if (!sameRoster || prefersGalaxyReducedMotion) {
+        cancelRelayoutTween();
+      } else if (modeChanged && tw.phase !== "hold") {
+        // (Already holding from a rotation moments ago: keep that origin.)
+        const view = viewRef.current;
+        if (tw.phase === "tween") cancelRelayoutTween();
+        if (view && Number.isFinite(view.scale) && view.scale > 0) {
+          const from = new Map();
+          for (const n of prevNodes) {
+            const key = nodeStableKey(n);
+            if (!key || !Number.isFinite(n.x) || !Number.isFinite(n.y)) continue;
+            from.set(key, {
+              sx: view.tx + n.x * view.scale,
+              sy: view.ty + n.y * view.scale,
+              sidePx: (n.side || 1) * view.scale,
+            });
+          }
+          if (from.size) {
+            // The canvas has already changed shape: fit the old arrangement into
+            // it (centred, aspect kept) so every avatar starts on screen.
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (const f of from.values()) {
+              x0 = Math.min(x0, f.sx - f.sidePx / 2);
+              y0 = Math.min(y0, f.sy - f.sidePx / 2);
+              x1 = Math.max(x1, f.sx + f.sidePx / 2);
+              y1 = Math.max(y1, f.sy + f.sidePx / 2);
+            }
+            const pad = 28;
+            const bw = Math.max(1, x1 - x0);
+            const bh = Math.max(1, y1 - y0);
+            const k = Math.min((w - pad * 2) / bw, (h - pad * 2) / bh, 1.5);
+            const ox = (w - bw * k) / 2 - x0 * k;
+            const oy = (h - bh * k) / 2 - y0 * k;
+            for (const f of from.values()) {
+              f.sx = ox + f.sx * k;
+              f.sy = oy + f.sy * k;
+              f.sidePx *= k;
+            }
+            // Each stance's on-screen centre (area-weighted), so the soft stance
+            // glow behind a cluster can travel with its avatars.
+            const acc = {};
+            for (const n of prevNodes) {
+              const f = from.get(nodeStableKey(n));
+              if (!f) continue;
+              const st = getNodeStance(n, labelsRef.current);
+              const wgt = f.sidePx * f.sidePx;
+              const a = acc[st] || (acc[st] = { x: 0, y: 0, w: 0 });
+              a.x += f.sx * wgt;
+              a.y += f.sy * wgt;
+              a.w += wgt;
+            }
+            const zoneFrom = {};
+            for (const [st, a] of Object.entries(acc)) {
+              if (a.w > 0) zoneFrom[st] = { x: a.x / a.w, y: a.y / a.w };
+            }
+            tw.phase = "hold";
+            tw.from = from;
+            tw.zoneFrom = zoneFrom;
+            tw.holdPaintedKey = "";
+            tw.haloSpriteRadius = null;
+          }
+        }
+      }
+    }
     const prevMembership = prevFilterMembershipKeyRef.current;
     const membershipChanged = prevMembership != null && prevMembership !== visibleMembershipKey;
     const isFirstMembership = prevMembership == null;
@@ -4327,13 +4650,17 @@ export default function App() {
     filterMembershipPrevNodesRef.current = nodes;
 
     if (useInfluenceLayout && !equalAvatarSizeEnabled) {
-      const regionsPreview = computeStanceRegions(nodes, labelsRef.current, w);
+      const pw = layoutTransposed ? h : w;
+      const ph = layoutTransposed ? w : h;
+      const regionsPreview = computeStanceRegions(nodes, labelsRef.current, pw, layoutRegionOpts);
       const previewCenterX = regionsPreview
-        ? (d) => regionsPreview.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? w / 2
-        : () => w / 2;
+        ? (d) => regionsPreview.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? pw / 2
+        : () => pw / 2;
       for (const n of nodes) {
-        seedInfluenceLayoutPosition(n, previewCenterX(n), h);
+        seedInfluenceLayoutPosition(n, previewCenterX(n), ph);
       }
+      // Seeds are in simulation space; keep nodes in screen space until the run.
+      if (layoutTransposed) transposeNodePositions(nodes);
     }
 
     nodesRef.current = nodes;
@@ -4435,76 +4762,42 @@ export default function App() {
       }
       layoutSettlingRef.current = false;
       simRef.current = null;
-      regionRef.current = layoutEqualSizeGrid(nodes, labelsRef.current, w, h);
+      regionRef.current = layoutEqualGrid(nodes, labelsRef.current);
+      lastLayoutRef.current.complete = true;
       invalidatePanLayer();
       if (runFilterTransition) {
         armFilterEnterAnimations(nodes, labelsRef.current);
         scheduleDraw();
       } else {
-        draw();
+        // Rotating (or toggling equal size) animates into the new grid too.
+        if (!beginRelayoutTween()) draw();
         reapplySelectionFxAfterLayout();
         tryStartNewStancesIntro();
       }
       return () => {};
     }
 
-    // Proportional stance regions (weight = sum sqrt(followers) per stance)
-    const regions = computeStanceRegions(nodes, labelsRef.current, w);
-    regionRef.current = regions;
+    // Simulation space: swapped for the stacked portrait layout (see
+    // transposeNodePositions). Everything below until the transpose-back uses lw/lh.
+    const transposed = layoutTransposed;
+    const lw = transposed ? h : w;
+    const lh = transposed ? w : h;
 
-    const stanceCenterX = regions
-      ? (d) => regions.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? w / 2
-      : () => w / 2;
-
-    const influenceBounds = useInfluenceLayout
-      ? computeFollowerInfluenceBounds(nodes)
-      : null;
-    const getNodeInfluence = (d) =>
-      influenceBounds
-        ? followerInfluence(d.followers ?? 0, influenceBounds.minLog, influenceBounds.maxLog)
-        : 0;
-    const baseAnchorStrength = plebsMode
-      ? (isFirefoxBrowser ? 0.01 : 0.013)
-      : (isFirefoxBrowser ? 0.012 : 0.016);
-    const anchorStrength = useInfluenceLayout
-      ? baseAnchorStrength * INFLUENCE_LAYOUT_STANCE_ANCHOR_MUL
-      : baseAnchorStrength;
-
-    const sim = forceSimulation(nodes)
-      .alpha(1)
-      .alphaDecay(0.08)
-      .velocityDecay(0.4)
-      .force("center", forceCenter(w / 2, h / 2))
-      // Plebs mode uses denser per-stance blobs by relaxing hard X bounds and using slightly stronger packing.
-      .force("stanceX", forceX(stanceCenterX).strength(plebsMode ? 0.075 : 0.11))
-      .force("stanceAnchor", forceStanceAnchor(regionRef, labelsRef, anchorStrength))
-      .force("stanceBounds", plebsMode ? null : forceStanceBounds(regionRef, labelsRef, 0.07))
-      .force("pullY", forceY(h / 2).strength(plebsMode ? 0.06 : 0.03))
-      .force("charge", forceManyBody().strength(plebsMode ? -6 : -4))
-      .force(
-        "collide",
-        forceCollide((d) => {
-          const base = Math.sqrt(2) * d.half + 0.6;
-          if (!useInfluenceLayout || !influenceBounds) return base;
-          const inf = getNodeInfluence(d);
-          return base * collisionRadiusMultiplier(inf);
-        }).iterations(plebsMode ? 3 : 2)
-      );
-
-    if (useInfluenceLayout) {
-      sim.force(
-        "influenceCenter",
-        createForceInfluenceCenterBias(
-          () => regionRef.current,
-          () => labelsRef.current,
-          (node, labelsMap) => getNodeStance(node, labelsMap),
-          getNodeInfluence,
-          h
-        )
-      );
-    } else {
-      sim.force("influenceCenter", null);
-    }
+    // Proportional stance regions + forces (shared with the background
+    // other-orientation precompute so both produce the same layout).
+    const { sim, regions, stanceCenterX } = buildLayoutSimulation(nodes, {
+      lw,
+      lh,
+      regionRef: simRegionRef,
+      labelsRef,
+      plebsMode,
+      useInfluenceLayout,
+      isFirefox: isFirefoxBrowser,
+      transposed,
+      wide: layoutWide,
+      regionOpts: layoutRegionOpts,
+    });
+    regionRef.current = transposed ? transposedDisplayRegions(regions, w) : regions;
 
     simRef.current = sim;
     sim.stop(); // static layout: we compute final positions once, then never move
@@ -4522,7 +4815,8 @@ export default function App() {
       w,
       h,
       plebsMode,
-      equalAvatarSizeEnabled
+      equalAvatarSizeEnabled,
+      layoutMode
     );
     const cachedPos = loadLayoutPositions(layoutSig);
     const restored = cachedPos ? applyLayoutPositions(nodes, cachedPos) : 0;
@@ -4539,12 +4833,14 @@ export default function App() {
       // Previously settled positions restored from cache: paint the final layout
       // immediately. No simulation, no delay.
       layoutSettlingRef.current = false;
+      lastLayoutRef.current.complete = true;
+      schedulePrecomputeOtherOrientation(layoutMode);
       invalidatePanLayer();
       if (runFilterTransition) {
         armFilterEnterAnimations(nodes, labelsRef.current);
         scheduleDraw();
       } else {
-        draw();
+        if (!beginRelayoutTween()) draw();
         reapplySelectionFxAfterLayout();
         tryStartNewStancesIntro();
       }
@@ -4561,6 +4857,10 @@ export default function App() {
     // and UI like the Stats button opens instantly instead of freezing.
     // Filter transitions are an exception: exits animate immediately and drawing
     // stays enabled via filterTransitionRef.allowDrawDuringSettle.
+    if (transposed) {
+      transposeNodePositions(nodes);
+      nodesInSimSpaceRef.current = true;
+    }
     for (const n of nodes) {
       const key = nodeStableKey(n);
       // Preserve settled positions for accounts that remain visible across filter changes.
@@ -4571,10 +4871,10 @@ export default function App() {
         continue;
       }
       if (useInfluenceLayout) {
-        seedInfluenceLayoutPosition(n, stanceCenterX(n), h);
+        seedInfluenceLayoutPosition(n, stanceCenterX(n), lh);
       } else {
         n.x = stanceCenterX(n) + (Math.random() - 0.5) * 60;
-        n.y = h / 2 + (Math.random() - 0.5) * Math.min(h * 0.5, 400);
+        n.y = lh / 2 + (Math.random() - 0.5) * Math.min(lh * 0.5, 400);
         n.vx = 0;
         n.vy = 0;
       }
@@ -4599,7 +4899,13 @@ export default function App() {
         normalizeIslandEdgeGaps(nodes, labelsRef.current, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5);
       }
       sim.stop();
+      if (nodesInSimSpaceRef.current) {
+        transposeNodePositions(nodes);
+        nodesInSimSpaceRef.current = false;
+      }
       saveLayoutPositions(layoutSig, nodes);
+      lastLayoutRef.current.complete = true;
+      schedulePrecomputeOtherOrientation(layoutMode);
       settleRafRef.current = 0;
       layoutSettlingRef.current = false;
       invalidatePanLayer();
@@ -4607,7 +4913,8 @@ export default function App() {
         armFilterEnterAnimations(nodes, labelsRef.current);
         scheduleDraw();
       } else {
-        draw(); // single paint of the fully-settled layout
+        // Single paint of the fully-settled layout (or animate into it after a rotation).
+        if (!beginRelayoutTween()) draw();
         reapplySelectionFxAfterLayout();
         tryStartNewStancesIntro();
       }
@@ -4621,6 +4928,11 @@ export default function App() {
       }
       layoutSettlingRef.current = false;
       sim.stop();
+      // Interrupted mid-settle: hand the next run screen-space coordinates.
+      if (nodesInSimSpaceRef.current) {
+        transposeNodePositions(nodes);
+        nodesInSimSpaceRef.current = false;
+      }
     };
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4638,18 +4950,27 @@ export default function App() {
   // On resize: recompute stance regions and update forces
   useEffect(() => {
     if (stanceListsViewEnabled) return;
+    // The phone portrait/landscape layouts are fully rebuilt by the layout effect.
+    if (layoutTransposed || layoutWide) return;
+    // A relayout is computing or animating (e.g. narrow -> wide): the layout
+    // effect owns the nodes and the frozen tween framing. Touching them here
+    // made the graph snap sideways when the tween finished and refit.
+    if (layoutSettlingRef.current || relayoutTweenRef.current.phase !== "idle") return;
     const sim = simRef.current;
     const nodes = nodesRef.current;
     if (!sim || !nodes || nodes.length === 0) return;
     const regions = computeStanceRegions(nodes, labelsRef.current, w);
     regionRef.current = regions;
+    simRegionRef.current = regions;
     const stanceCenterX = regions
       ? (d) => regions.stanceCenterX[getNodeStance(d, labelsRef.current)] ?? w / 2
       : () => w / 2;
     sim.force("center", forceCenter(w / 2, h / 2));
     sim.force("stanceX", forceX(stanceCenterX).strength(0.11));
     sim.force("pullY", forceY(h / 2).strength(0.03));
-    normalizeIslandEdgeGaps(nodes, labelsRef.current, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.4);
+    // No after-the-fact cluster nudging (normalizeIslandEdgeGaps) here: every
+    // settle already evens the gaps, and moving clusters now — unanimated, after
+    // the layout was cached — showed up as a sideways jump. Just refit.
     drawRef.current();
     reapplySelectionFxAfterLayout();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4664,7 +4985,7 @@ export default function App() {
     // column when a stance changes (no force sim involved).
     if (equalAvatarSizeEnabled) {
       if (nodes && nodes.length > 0) {
-        regionRef.current = layoutEqualSizeGrid(nodes, labels, w, h);
+        regionRef.current = layoutEqualGrid(nodes, labels);
       }
       draw();
       return;
@@ -4677,12 +4998,19 @@ export default function App() {
     // Don't start a competing settle; the mount effect will paint when done.
     if (layoutSettlingRef.current) return;
 
-    const regions = computeStanceRegions(nodes, labels, w);
-    regionRef.current = regions;
+    const transposed = layoutTransposed;
+    const lw = transposed ? h : w;
+    const regions = computeStanceRegions(nodes, labels, lw, layoutRegionOpts);
+    simRegionRef.current = regions;
+    regionRef.current = transposed ? transposedDisplayRegions(regions, w) : regions;
     const stanceCenterX = regions
-      ? (d) => regions.stanceCenterX[getNodeStance(d, labels)] ?? w / 2
-      : () => w / 2;
+      ? (d) => regions.stanceCenterX[getNodeStance(d, labels)] ?? lw / 2
+      : () => lw / 2;
     sim.force("stanceX", forceX(stanceCenterX).strength(0.11));
+    if (transposed && !nodesInSimSpaceRef.current) {
+      transposeNodePositions(nodes);
+      nodesInSimSpaceRef.current = true;
+    }
 
     // Reflow after a stance change across animation frames (no fly-in: drawing is
     // suppressed until the reflow settles, then painted once).
@@ -4706,6 +5034,10 @@ export default function App() {
       }
       normalizeIslandEdgeGaps(nodes, labels, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5);
       sim.stop();
+      if (nodesInSimSpaceRef.current) {
+        transposeNodePositions(nodes);
+        nodesInSimSpaceRef.current = false;
+      }
       settleRafRef.current = 0;
       layoutSettlingRef.current = false;
       draw();
@@ -4718,6 +5050,10 @@ export default function App() {
         settleRafRef.current = 0;
       }
       layoutSettlingRef.current = false;
+      if (nodesInSimSpaceRef.current) {
+        transposeNodePositions(nodes);
+        nodesInSimSpaceRef.current = false;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labels]);
@@ -5840,6 +6176,14 @@ export default function App() {
     }
   }
 
+  /** End a running intro as fully seen, keeping its once-per-visit lock. */
+  function settleNewStancesIntroAsSeen() {
+    const intro = newStancesIntroRef.current;
+    if (!intro.active) return;
+    intro.markerEvents = markerEventsFromIntroItems(intro.items);
+    finishNewStancesIntro();
+  }
+
   /**
    * Interrupted intro (left its galaxy, or its roster/layout was rebuilt): clean up
    * overlays/frozen state. Only avatars that fully LANDED count as seen; unlanded and
@@ -5857,6 +6201,15 @@ export default function App() {
     intro.deferredEvents = [...(intro.deferredEvents || []), ...markerEventsFromIntroItems(unlanded)];
     finishNewStancesIntro();
     releaseIntroSessionLock(introProposalId, lockToken);
+    // The heading's CSS opacity transition would otherwise keep a fading-in
+    // heading faintly visible for a few frames under the destination question.
+    const headingEl = introHeadingRef.current;
+    if (headingEl) {
+      headingEl.style.transition = "none";
+      headingEl.style.opacity = "0";
+      void headingEl.offsetWidth;
+      headingEl.style.transition = "";
+    }
   }
 
   function finishNewStancesIntro() {
@@ -6418,7 +6771,23 @@ export default function App() {
     }
 
     const ftDraw = filterTransitionRef.current;
-    if (layoutSettlingRef.current && !ftDraw.allowDrawDuringSettle && !ftDraw.active) return;
+    const rtw = relayoutTweenRef.current;
+    const relayoutHold = rtw.phase === "hold" && Boolean(rtw.from);
+    const relayoutTweening = rtw.phase === "tween" && Boolean(rtw.nodeFrom);
+    const relayoutMotion = relayoutHold || relayoutTweening;
+    const relayoutEase = relayoutTweening
+      ? rtw.t < 0.5
+        ? 4 * rtw.t * rtw.t * rtw.t
+        : 1 - Math.pow(-2 * rtw.t + 2, 3) / 2
+      : 0;
+    if (layoutSettlingRef.current && !ftDraw.allowDrawDuringSettle && !ftDraw.active && !relayoutHold) return;
+    // The held rotation frame is static: paint it once per canvas size and let
+    // the layout computation have every other frame.
+    if (relayoutHold) {
+      const holdKey = `${cw}x${ch}@${dpr}`;
+      if (rtw.holdPaintedKey === holdKey) return;
+      rtw.holdPaintedKey = holdKey;
+    }
 
     const introEarly = newStancesIntroRef.current;
     const snap = introGraphSnapshotRef.current;
@@ -6527,7 +6896,8 @@ export default function App() {
       (selectionFxActive ||
         cameraInteractingRef.current ||
         suppressStarfieldRef.current ||
-        filterMotionActive) &&
+        filterMotionActive ||
+        relayoutTweening) &&
       frozenFitRef.current &&
       frozenFitRef.current.cw === cw && frozenFitRef.current.ch === ch;
 
@@ -6568,7 +6938,12 @@ export default function App() {
       const blobH = Math.max(1, maxY - minY);
       // Fill the canvas below fixed card clearance, leaving a small footer margin;
       // this area never changes when an avatar/card/explanation is selected.
-      const cloudViewport = cloudFitViewport(ch, cw);
+      // Stacked portrait layout: the canvas already starts below the header, so
+      // only keep room for the selected user card, and clear the bottom bar (the
+      // disclaimer sits behind an info button on phones).
+      const cloudViewport = layoutTransposed || equalGridStacked
+        ? phonePortraitFitViewport(ch)
+        : cloudFitViewport(ch, cw);
       const pad = 28;
       let nextFitScale = Math.min((cw - pad * 2) / blobW, (cloudViewport.height - pad * 2) / blobH) * 0.96;
       let maxNodeSide = 1;
@@ -6616,11 +6991,15 @@ export default function App() {
     fitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy };
 
     const user = camRef.current;
-    const scale = fitScale * user.scaleMul;
-    const tx = fitTx + user.panX;
-    const ty = fitTy + user.panY;
+    // Rotation hold: avatars paint at their old screen boxes, so world = screen.
+    const scale = relayoutHold ? 1 : fitScale * user.scaleMul;
+    const tx = relayoutHold ? 0 : fitTx + user.panX;
+    const ty = relayoutHold ? 0 : fitTy + user.panY;
 
-    viewRef.current = { scale, tx, ty };
+    if (!relayoutHold) viewRef.current = { scale, tx, ty };
+    // beginRelayoutTween only needs the final fit; its first tween frame paints
+    // in the same task, so skip the (expensive, full-glow) paint here.
+    if (fitOnlyDrawRef.current) return;
 
     ctx.save();
     ctx.translate(tx, ty);
@@ -6629,7 +7008,7 @@ export default function App() {
     // Ambient cluster halos — world-space pass before avatars.
     // During filter enter/exit, freeze halo geometry so translucent backgrounds
     // stay in stable positions while avatars fly (avoids Chrome ring trails).
-    if (showClusterHalo) {
+    if (showClusterHalo && !relayoutMotion) {
       const resolveClusterStance = (n) => getNodeStance(n, labels);
       if (clusterHaloResumeSnapRef.current) {
         clusterHaloSmoothRef.current = snapClusterHaloState(nodes, resolveClusterStance);
@@ -6655,12 +7034,37 @@ export default function App() {
         clusterHaloSmoothRef.current,
         filterMotionActive ? { freeze: true } : undefined
       );
+    } else if (showClusterHalo && relayoutMotion) {
+      // Rotation: the halo never glides. While the new layout computes it stays
+      // with the held arrangement; the moment the motion starts it snaps to each
+      // cluster's final spot and the avatars fly into it.
+      const proxies = [];
+      for (const n of nodes) {
+        if (relayoutHold) {
+          const f = rtw.from.get(nodeStableKey(n));
+          if (f) proxies.push({ x: f.sx, y: f.sy, side: f.sidePx, src: n });
+        } else {
+          proxies.push({ x: n.x, y: n.y, side: n.side, src: n });
+        }
+      }
+      const resolveProxyStance = (p) => getNodeStance(p.src, labels);
+      const snapped = snapClusterHaloState(proxies, resolveProxyStance);
+      if (!rtw.haloSpriteRadius) {
+        rtw.haloSpriteRadius = {};
+        for (const [st, g] of Object.entries(snapped)) rtw.haloSpriteRadius[st] = g.radius;
+      }
+      drawClusterHalos(ctx, proxies, resolveProxyStance, performance.now(), clusterHaloCacheRef.current, snapped, {
+        freeze: true,
+        spriteRadius: rtw.haloSpriteRadius,
+      });
+      // When normal drawing resumes, snap halos to the final layout (no glide).
+      clusterHaloResumeSnapRef.current = true;
     }
 
     ctx.restore();
 
     // Legacy stance anchor zones (production default when cluster halos are off).
-    if (!showClusterHalo) {
+    if (!showClusterHalo && (!relayoutMotion || rtw.zoneFrom)) {
       const r = regionRef.current;
       const againstCx = r?.stanceCenterX?.[STANCE.AGAINST] ?? (w * 0.33);
       const neutralCx = r?.stanceCenterX?.[STANCE.NEUTRAL] ?? (w * 0.5);
@@ -6670,6 +7074,11 @@ export default function App() {
       const neutralX = neutralCx * scale + tx;
       const approveX = approveCx * scale + tx;
       const zoneY = zoneCyWorld * scale + ty;
+      // Stacked portrait layout: zones share x and sit at each band's centre y.
+      const zoneYFor = (key) =>
+        r?.transposed && Number.isFinite(r.stanceCenterY?.[key])
+          ? r.stanceCenterY[key] * scale + ty
+          : zoneY;
       const baseRadius = Math.min(cw, ch) * (isFirefoxBrowser ? 0.28 : 0.31);
       const zoneRadius = Math.max(120, Math.min(420, baseRadius));
       const getZone = (key, rgb, alpha) => {
@@ -6689,9 +7098,17 @@ export default function App() {
         const rad = sprite.width / 2;
         ctx.drawImage(sprite, cx - rad, cy - rad);
       };
-      drawZone(redZone, againstX, zoneY);
-      drawZone(neutralZone, neutralX, zoneY);
-      drawZone(greenZone, approveX, zoneY);
+      // Rotation: glide each zone from its cluster's old on-screen centre to its
+      // new one in step with the avatars (hold = still at the old centre).
+      const zoneAt = (key, x, y) => {
+        const from = relayoutMotion ? rtw.zoneFrom?.[key] : null;
+        if (!from) return [x, y];
+        if (relayoutHold) return [from.x, from.y];
+        return [x, y]; // snap to the final spot with the motion's first frame
+      };
+      drawZone(redZone, ...zoneAt(STANCE.AGAINST, againstX, zoneYFor(STANCE.AGAINST)));
+      drawZone(neutralZone, ...zoneAt(STANCE.NEUTRAL, neutralX, zoneYFor(STANCE.NEUTRAL)));
+      drawZone(greenZone, ...zoneAt(STANCE.APPROVE, approveX, zoneYFor(STANCE.APPROVE)));
     }
 
     ctx.save();
@@ -6743,6 +7160,22 @@ export default function App() {
         nodeY = motionOverride.y;
         motionScale = motionOverride.scale ?? 1;
         motionOpacity = motionOverride.opacity ?? 1;
+      } else if (relayoutHold) {
+        const f = rtw.from.get(nodeStableKey(n));
+        if (!f) {
+          ctx.restore();
+          return;
+        }
+        nodeX = f.sx;
+        nodeY = f.sy;
+        motionScale = f.sidePx / Math.max(0.001, n.side || 1);
+      } else if (relayoutTweening) {
+        const f = rtw.nodeFrom.get(n);
+        if (f) {
+          nodeX = f.x + (n.x - f.x) * relayoutEase;
+          nodeY = f.y + (n.y - f.y) * relayoutEase;
+          motionScale = f.s + (1 - f.s) * relayoutEase;
+        }
       } else if (filterMotionActive) {
         const key = nodeStableKey(n);
         const ent = ft.entering.get(key);
@@ -6783,7 +7216,24 @@ export default function App() {
       const baseStroke = aura
         ? aura.replace(/[\d.]+\)$/, `${0.72 * alpha})`)
         : "rgba(120,130,150," + alpha + ")";
-      if (aura && !(ft.simplifyGlow && filterMotionActive && !emphasize)) {
+      // Rotation motion: the glow travels with its avatar. Use the cached sprite
+      // for the avatar's final size and scale the draw (sizes change every frame;
+      // a sprite per size would rebuild blurred canvases and stutter).
+      if (aura && relayoutMotion) {
+        const baseSide = n.side * scaleFactor;
+        const glow = getGlow(aura, baseSide, emphasize);
+        if (glow && glow.canvas) {
+          const k = motionScale;
+          const cx = nodeX;
+          const cy = nodeY;
+          const gw = glow.canvas.width * k;
+          const gh = glow.canvas.height * k;
+          ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          ctx.drawImage(glow.canvas, cx - gw / 2, cy - gh / 2, gw, gh);
+          ctx.restore();
+        }
+      } else if (aura && !(ft.simplifyGlow && filterMotionActive && !emphasize)) {
         const hasBreathingHalo =
           useBreathingHalo &&
           breathingHaloHandlesRef.current.has(normalizeHandle(n.handle));
@@ -6862,7 +7312,7 @@ export default function App() {
     const curHover = hoverRef.current;
     const curSelected = selectedHandleRef.current;
 
-    if (useBreathingHalo && breathingHaloHandlesRef.current.size > 0) {
+    if (useBreathingHalo && !relayoutMotion && breathingHaloHandlesRef.current.size > 0) {
       const breathingReducedMotion = readReducedMotionPreference();
       const breathNowMs = performance.now();
       for (const n of nodes) {
@@ -6904,6 +7354,7 @@ export default function App() {
     const selectedScale = selectedScaleBase * selectedPulseScale;
     const cullMargin = 28;
     const isVisible = (n, scaleFactor) => {
+      if (relayoutMotion) return true;
       const halfPx = (n.side * scaleFactor * scale) / 2;
       const sx = n.x * scale + tx;
       const sy = n.y * scale + ty;
@@ -7120,6 +7571,196 @@ export default function App() {
         setNewStancesUi((prev) => (prev.bandActive ? { ...prev, bandActive: false } : prev));
       });
     }
+  }
+
+  function cancelOrientationPrecompute() {
+    const pc = precomputeRef.current;
+    pc.token += 1;
+    if (pc.timer) clearTimeout(pc.timer);
+    if (pc.idle && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(pc.idle);
+    pc.timer = 0;
+    pc.idle = 0;
+  }
+
+  /**
+   * After a phone layout settles, lay out the other orientation in the
+   * background (idle-time slices on copies of the nodes) and store it in the
+   * layout cache, so the first rotation is a cache hit and animates at once
+   * instead of pausing ~1-2 s while the force layout runs. Yields whenever the
+   * user is dragging, something animates, or a real layout is computing.
+   */
+  function schedulePrecomputeOtherOrientation(currentMode) {
+    cancelOrientationPrecompute();
+    if (currentMode !== "portrait" && currentMode !== "wide") return;
+    const nodesNow = nodesRef.current || [];
+    if (!nodesNow.length || w < 10 || h < 10) return;
+    // Predict the canvas after rotating: the screen's sides swap and each
+    // orientation has its own header height (rough estimates: ~57 px on its
+    // side, ~115 px upright). Phone layouts are cached by orientation, not pixels,
+    // and the fit rescales them, so an estimate is enough.
+    // Viewport after rotating (sides swap), judged by the same thresholds as
+    // PHONE_PORTRAIT_MQ / PHONE_LANDSCAPE_MQ. A narrow desktop window never
+    // rotates, and its swapped size matches neither, so nothing is computed.
+    const vw2 = window.innerHeight;
+    const vh2 = window.innerWidth;
+    const otherMode =
+      vw2 <= 600 && vw2 / vh2 <= 3 / 4 ? "portrait" : vh2 <= 500 && vw2 > vh2 ? "wide" : "";
+    const w2 = vw2;
+    const h2 = Math.max(1, vh2 - (otherMode === "wide" ? 57 : 115));
+    if (!otherMode || otherMode === currentMode) return;
+    const labelsMap = labelsRef.current;
+    const sig = computeLayoutSignature(nodesNow, labelsMap, w2, h2, plebsMode, equalAvatarSizeEnabled, otherMode);
+    if (loadLayoutPositions(sig)) return;
+
+    const pc = precomputeRef.current;
+    const token = pc.token;
+    const transposed2 = otherMode === "portrait";
+    const lw = transposed2 ? h2 : w2;
+    const lh = transposed2 ? w2 : h2;
+    const clones = nodesNow.map((n) => ({ ...n, vx: 0, vy: 0 }));
+    const { sim, regions, stanceCenterX } = buildLayoutSimulation(clones, {
+      lw,
+      lh,
+      regionRef: { current: null },
+      labelsRef: { current: labelsMap },
+      plebsMode,
+      useInfluenceLayout,
+      isFirefox: isFirefoxBrowser,
+      transposed: transposed2,
+      wide: otherMode === "wide",
+      regionOpts: transposed2 ? PORTRAIT_REGION_OPTS : WIDE_REGION_OPTS,
+    });
+    for (const c of clones) {
+      if (useInfluenceLayout) {
+        seedInfluenceLayoutPosition(c, stanceCenterX(c), lh);
+      } else {
+        c.x = stanceCenterX(c) + (Math.random() - 0.5) * 60;
+        c.y = lh / 2 + (Math.random() - 0.5) * Math.min(lh * 0.5, 400);
+      }
+    }
+    sim.alpha(1);
+
+    const TOTAL_TICKS = 180; // same as the live layout
+    let ticksDone = 0;
+    const busy = () =>
+      cameraInteractingRef.current ||
+      layoutSettlingRef.current ||
+      relayoutTweenRef.current.phase !== "idle" ||
+      newStancesIntroRef.current.active ||
+      document.visibilityState === "hidden";
+    const schedule = () => {
+      if (token !== pc.token) return;
+      if (typeof window.requestIdleCallback === "function") {
+        pc.idle = window.requestIdleCallback(slice, { timeout: 1000 });
+      } else {
+        pc.timer = setTimeout(slice, 32); // Safari: no requestIdleCallback
+      }
+    };
+    function slice(deadline) {
+      pc.idle = 0;
+      pc.timer = 0;
+      if (token !== pc.token) return;
+      if (busy()) {
+        pc.timer = setTimeout(schedule, 250);
+        return;
+      }
+      const room = deadline && typeof deadline.timeRemaining === "function" ? deadline.timeRemaining() : 6;
+      const budgetEnd = performance.now() + Math.max(4, Math.min(12, room));
+      do {
+        sim.tick();
+        ticksDone++;
+      } while (ticksDone < TOTAL_TICKS && performance.now() < budgetEnd);
+      if (ticksDone < TOTAL_TICKS) {
+        schedule();
+        return;
+      }
+      sim.stop();
+      if (!plebsMode) {
+        normalizeIslandEdgeGaps(clones, labelsMap, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5);
+      }
+      if (transposed2) transposeNodePositions(clones);
+      saveLayoutPositions(sig, clones);
+    }
+    // Let the just-finished layout (and any intro) settle first.
+    pc.timer = setTimeout(schedule, 1200);
+  }
+
+  function cancelRelayoutTween() {
+    const tw = relayoutTweenRef.current;
+    if (tw.raf) cancelAnimationFrame(tw.raf);
+    tw.raf = 0;
+    tw.phase = "idle";
+    tw.from = null;
+    tw.nodeFrom = null;
+    tw.zoneFrom = null;
+  }
+
+  /**
+   * Layout settled after a rotation: freeze the new fit, convert each avatar's
+   * old screen box into the new world space, and ease every avatar from there
+   * to its new position and size. Returns false when no rotation is pending.
+   */
+  function beginRelayoutTween() {
+    const tw = relayoutTweenRef.current;
+    if (tw.phase !== "hold" || !tw.from) return false;
+    const fromByKey = tw.from;
+    tw.phase = "idle";
+    tw.from = null;
+    // One synchronous paint computes (and freezes) the final fit; the tween's
+    // first frame overwrites it before the browser presents.
+    frozenFitRef.current = null;
+    fitOnlyDrawRef.current = true;
+    try {
+      draw();
+    } finally {
+      fitOnlyDrawRef.current = false;
+    }
+    const view = viewRef.current;
+    if (!view || !Number.isFinite(view.scale) || view.scale <= 0) return true;
+    const nodeFrom = new Map();
+    for (const n of nodesRef.current || []) {
+      const f = fromByKey.get(nodeStableKey(n));
+      if (!f) continue;
+      nodeFrom.set(n, {
+        x: (f.sx - view.tx) / view.scale,
+        y: (f.sy - view.ty) / view.scale,
+        s: f.sidePx / Math.max(0.001, (n.side || 1) * view.scale),
+      });
+    }
+    if (!nodeFrom.size) return true;
+    tw.nodeFrom = nodeFrom;
+    tw.haloSpriteRadius = null;
+    tw.phase = "tween";
+    tw.startAt = performance.now();
+    tw.dur = 720;
+    tw.t = 0;
+    draw();
+    const step = (now) => {
+      if (tw.phase !== "tween") return;
+      tw.t = Math.min(1, (now - tw.startAt) / tw.dur);
+      if (tw.t < 1) {
+        drawRef.current?.();
+        tw.raf = requestAnimationFrame(step);
+        return;
+      }
+      // Present the landed frame (t = 1, still the cheap motion paint), then do
+      // the full-quality repaint (breathing halos, multi-pass glows, labels)
+      // once the browser is idle so it never hitches the motion itself.
+      drawRef.current?.();
+      tw.raf = 0;
+      tw.phase = "idle";
+      tw.nodeFrom = null;
+      tw.zoneFrom = null;
+      const finalPaint = () => {
+        if (relayoutTweenRef.current.phase !== "idle") return;
+        invalidatePanLayer();
+        drawRef.current?.();
+      };
+      if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(finalPaint, { timeout: 200 });
+      else setTimeout(finalPaint, 30);
+    };
+    tw.raf = requestAnimationFrame(step);
+    return true;
   }
 
   function historyPlaybackResolvePlayable() {

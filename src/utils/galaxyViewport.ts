@@ -9,9 +9,49 @@ export type Size = { w: number; h: number };
 /** Larger, higher desktop cloud; retain the taller card clearance on narrow screens. */
 export function cloudFitViewport(height: number, width = Infinity): { top: number; height: number } {
   const h = Math.max(1, Number(height) || 1);
+  // Short landscape canvases (phones on their side): the fixed card clearance
+  // would eat a third of the height and leave a postage-stamp graph.
+  if (Number.isFinite(width) && width > h * 1.3 && h < 480) {
+    const top = Math.min(h * 0.1, 28);
+    const bottom = Math.min(h * 0.06, 20);
+    return { top, height: Math.max(1, h - top - bottom) };
+  }
   const top = Math.min(h * 0.36, width < 720 ? 176 : 64);
   const bottom = Math.min(h * 0.08, 40);
   return { top, height: Math.max(1, h - top - bottom) };
+}
+
+/** A phone held upright: same thresholds as App's PHONE_PORTRAIT_MQ media query. */
+export function isPhonePortraitViewport(viewportWidth: number, viewportHeight: number): boolean {
+  const vw = Number(viewportWidth) || 0;
+  const vh = Number(viewportHeight) || 0;
+  return vw > 0 && vh > 0 && vw <= 600 && vw / vh <= 3 / 4;
+}
+
+/**
+ * Top clearance of the fit area on an upright phone: room for the selected
+ * user card below the compact mobile header (the same reserve as the
+ * narrow-screen `cloudFitViewport`).
+ */
+export const PHONE_PORTRAIT_FIT_TOP = 176;
+
+/** Fit area on an upright phone: card clearance on top, bottom bar below. */
+export function phonePortraitFitViewport(height: number): { top: number; height: number } {
+  const h = Math.max(1, Number(height) || 1);
+  const top = Math.min(h * 0.36, PHONE_PORTRAIT_FIT_TOP);
+  const bottom = Math.min(80, h * 0.14);
+  return { top, height: Math.max(1, h - top - bottom) };
+}
+
+/** The fit area the graph uses for a canvas of this size in this viewport. */
+export function graphFitViewport(
+  canvasHeight: number,
+  canvasWidth: number,
+  viewport: { width: number; height: number }
+): { top: number; height: number } {
+  return isPhonePortraitViewport(viewport.width, viewport.height)
+    ? phonePortraitFitViewport(canvasHeight)
+    : cloudFitViewport(canvasHeight, canvasWidth);
 }
 
 /** Prefer a real container rect; reject zero/invalid measurements. */

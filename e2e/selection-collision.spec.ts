@@ -9,7 +9,7 @@ import pg from "pg";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { skipNewStancesIntro } from "./helpers";
-import { cloudFitViewport } from "../src/utils/galaxyViewport";
+import { graphFitViewport } from "../src/utils/galaxyViewport";
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Seed = { key: string; followers: number; stance: string };
@@ -139,7 +139,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1907, height: 931 
     // The fit uses twice the normal portrait side to allow selection growth.
     const top = Math.min(...base.map((r) => centre(r).y - r.h));
     const bottom = Math.max(...base.map((r) => centre(r).y + r.h));
-    const area = cloudFitViewport(box.height, viewport.width);
+    const area = graphFitViewport(box.height, viewport.width, viewport);
     const centred = Math.abs((top + bottom) / 2 - (box.y + area.top + area.height / 2)) < 1;
     if (viewport.width < 720) {
       // Owner request (Rev 2): a width-limited phone cloud starts just below the

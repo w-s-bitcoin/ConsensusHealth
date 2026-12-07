@@ -7,7 +7,7 @@
 import pg from "pg";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { cloudFitViewport } from "../src/utils/galaxyViewport";
+import { graphFitViewport } from "../src/utils/galaxyViewport";
 
 type Rect = { x: number; y: number; w: number; h: number };
 const MIXED = "/bip/460";
@@ -109,7 +109,7 @@ async function expectCentred(page: Page, label: string) {
   const maxY = Math.max(...rects.map((r) => r.y + r.h));
   const cloudCx = (minX + maxX) / 2 - box.x;
   expect(Math.abs(cloudCx - box.width / 2), `${label}: horizontally centred`).toBeLessThan(box.width * 0.05);
-  const fit = cloudFitViewport(box.height, box.width);
+  const fit = graphFitViewport(box.height, box.width, page.viewportSize()!);
   expect(minY - box.y, `${label}: below the fit region top`).toBeGreaterThanOrEqual(fit.top - 2);
   expect(maxY - box.y, `${label}: above the fit region bottom`).toBeLessThanOrEqual(fit.top + fit.height + 2);
 }

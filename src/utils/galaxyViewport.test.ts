@@ -4,6 +4,10 @@ import {
   defaultUserCamera,
   cloudFitViewport,
   fittedBoundsScreenCenter,
+  graphFitViewport,
+  isPhonePortraitViewport,
+  PHONE_PORTRAIT_FIT_TOP,
+  phonePortraitFitViewport,
   fitTranslationForBounds,
   observeContainerSize,
   sizeFromContainerRect,
@@ -35,6 +39,10 @@ test("cloud fills available height with fixed card clearance and a small footer 
   }
   assert.deepEqual(cloudFitViewport(870, 1906), { top: 64, height: 766 });
   assert.deepEqual(cloudFitViewport(870, 390), { top: 176, height: 654 });
+  // Phone in landscape: small top clearance so the graph uses the short canvas.
+  const landscape = cloudFitViewport(290, 812);
+  assert.ok(landscape.top <= 28);
+  assert.ok(landscape.height >= 290 * 0.84);
   const desktop = cloudFitViewport(870, 1906);
   const previous = cloudFitViewport(870, 390);
   assert.equal(previous.top + previous.height / 2 - (desktop.top + desktop.height / 2), 56);
@@ -264,4 +272,22 @@ test("narrow, width-limited cloud sits just below the card reserve; scale unchan
   assert.equal(narrowFitTy({ ...tall, centeredTy: 77, width: 390 }), 77);
   // Never pushed lower than centring.
   assert.ok(narrowFitTy({ ...base, centeredTy: 0, width: 390 }) <= 0);
+});
+
+test("phone portrait detection matches the PHONE_PORTRAIT_MQ thresholds", () => {
+  assert.equal(isPhonePortraitViewport(390, 844), true);
+  assert.equal(isPhonePortraitViewport(320, 640), true);
+  assert.equal(isPhonePortraitViewport(570, 958), true); // narrow upright desktop window
+  assert.equal(isPhonePortraitViewport(601, 1200), false); // wider than 600
+  assert.equal(isPhonePortraitViewport(500, 600), false); // not tall enough (5:6)
+  assert.equal(isPhonePortraitViewport(844, 390), false); // landscape
+});
+
+test("phone portrait fit keeps card clearance on top and clears the bottom bar", () => {
+  const fit = phonePortraitFitViewport(730);
+  assert.equal(fit.top, PHONE_PORTRAIT_FIT_TOP);
+  assert.equal(fit.top + fit.height, 730 - 80);
+  assert.equal(fit.top, cloudFitViewport(730, 390).top, "same card reserve as the narrow-screen fit");
+  assert.deepEqual(graphFitViewport(730, 390, { width: 390, height: 844 }), fit);
+  assert.deepEqual(graphFitViewport(730, 1440, { width: 1440, height: 900 }), cloudFitViewport(730, 1440));
 });

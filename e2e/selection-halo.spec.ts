@@ -1,8 +1,8 @@
-/** Selected-avatar halo on desktop/mobile; existing mobile layout stays unchanged for everyone. */
+/** Selected-avatar halo on desktop/mobile; the same (stacked) phone layout for everyone. */
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mockOAuthLogin, skipNewStancesIntro, stanceChoiceDialog } from "./helpers";
-import { cloudFitViewport } from "../src/utils/galaxyViewport";
+import { graphFitViewport } from "../src/utils/galaxyViewport";
 
 type Stance = "against" | "neutral" | "approve";
 /** `s`: screen px per world px for this draw (from the canvas transform). */
@@ -326,9 +326,11 @@ test.describe("rounded selection halo", () => {
 
 async function expectPublicPhone(page: Page, width: number, label: string) {
   const g = groups(await settled(page));
-  // Horizontal row, not stacked.
-  expect(g.against!.cx, `${label}: row order`).toBeLessThan(g.neutral!.cx);
-  expect(g.neutral!.cx, `${label}: row order`).toBeLessThan(g.approve!.cx);
+  // Upright phone: stacked column, against above neutral above approve.
+  const order = (["against", "neutral", "approve"] as const).map((s) => g[s]).filter(Boolean) as Group[];
+  for (let i = 1; i < order.length; i++) {
+    expect(order[i - 1]!.cy, `${label}: stacked order`).toBeLessThan(order[i]!.cy);
+  }
   // No preview header chrome; floating galaxies and footer text remain.
   await expect(page.locator(".appHeader[data-mobile-preview]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Previous galaxy: / })).toHaveCount(0);
@@ -356,18 +358,18 @@ async function expectPublicPhone(page: Page, width: number, label: string) {
         expect(ox <= 0.5 || oy <= 0.5, `${label}: header parts ${i} and ${j} overlap`).toBe(true);
       }
   }
-  // Base fit: 176 px card reserve (public), bottom controls at right/bottom 18.
+  // Phone fit: clouds start below the selected-card clearance; bottom controls at right/bottom 18.
   const c = await canvasBox(page);
   const top = Math.min(...Object.values(g).map((x) => x!.minY));
-  expect(top, `${label}: public 176 px fit reserve`).toBeGreaterThanOrEqual(c.y + cloudFitViewport(c.height, c.width).top - 0.5);
-  const bar = (await page.locator('button:has-text("Donate")').locator("xpath=..").boundingBox())!;
   const vp = page.viewportSize()!;
+  expect(top, `${label}: phone fit clearance`).toBeGreaterThanOrEqual(c.y + graphFitViewport(c.height, c.width, vp).top - 0.5);
+  const bar = (await page.locator('button:has-text("Donate")').locator("xpath=..").boundingBox())!;
   expect(Math.round(vp.height - (bar.y + bar.height))).toBe(18);
 }
 
 
-// Same phone layout for everyone (no admin-only preview): horizontal clouds,
-// public fit, compact header and footer info button.
+// Same phone layout for everyone (no admin-only preview): stacked clouds,
+// phone fit, compact header and footer info button.
 test.describe("same mobile layout for everyone", () => {
   for (const admin of [false, true]) {
     test(admin ? "zndtoshi gets the same mobile layout" : "signed-out visitor gets the same mobile layout", async ({ page }) => {
