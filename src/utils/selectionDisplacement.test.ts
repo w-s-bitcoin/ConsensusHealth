@@ -7,6 +7,7 @@ import {
   avatarCornerRadius,
   selectionHaloGap,
   selectionHaloParams,
+  selectionOpeningGap,
   squareSeparationDeficit,
   squaresOverlap,
   type DisplaceableNode,
@@ -328,11 +329,9 @@ function heavyCloud(seed: number, count = 320, density = 0.66): N[] {
   return nodes;
 }
 
-/** Visible gap from the selected avatar's real outline (canvas corner radius) to a neighbour's edge. */
+/** Edge distance from the round opening (superseded the rounded-square outline). */
 function visibleGap(sel: N, side: number, x: number, y: number, h: number) {
-  const r = avatarCornerRadius(side);
-  const core = side / 2 - r;
-  return Math.hypot(Math.max(Math.abs(x - sel.x) - core - h, 0), Math.max(Math.abs(y - sel.y) - core - h, 0)) - r;
+  return selectionOpeningGap(sel.x, sel.y, side, x, y, h);
 }
 
 /** Share of occupied 15° sectors whose nearest visible gap is within 8 px of the tightest. */
@@ -394,9 +393,13 @@ test("every neighbour clears the halo by its gap, any size, any selection; no ov
   }
 });
 
-test("size-fair rim: tiny and large neighbours stop at the same edge gap (sides); diagonals at least that", () => {
+// CH-SELECTION-HALO-PRIORITY supersedes the rounded-square rim (gap measured
+// from a rounded square) with a ROUND opening: a circle through the selected
+// avatar's corners plus 0.30·side + 1. Neighbours inside move out to its rim and
+// neighbours just outside close in to it, so every direction lands on the SAME
+// circle — the old "sides exact, diagonals at least" rule no longer applies.
+test("size-fair round rim: tiny and large neighbours stop on the same circle in every direction", () => {
   const sel: N = { handle: "s", x: 0, y: 0, side: 10 };
-  const { gap } = selectionHaloParams(70);
   for (const [name, x, y, side] of [
     ["tiny-side", 30, 0, 8],
     ["large-side", 50, 0, 50],
@@ -404,18 +407,18 @@ test("size-fair rim: tiny and large neighbours stop at the same edge gap (sides)
     ["large-above", 0, -50, 50],
     ["tiny-diagonal", 30, 30, 8],
     ["large-diagonal", 45, 45, 50],
+    ["tiny-far-side", 90, 0, 8],
+    ["large-far-diagonal", 80, 80, 50],
   ] as const) {
     const n: N = { handle: name, x, y, side };
     const out = computeSelectionDisplacement([sel, n], sel, OPTS);
     const [fx, fy] = finalPos(n, out);
-    const g = selectionHaloGap(0, 0, 70, fx, fy, side / 2);
-    // On the diagonal the sweep's existing square clearance can bind first.
-    if (name.endsWith("diagonal")) assert.ok(g >= gap - 1e-6, `${name}: ${g}`);
-    else assert.ok(Math.abs(g - gap) < 1e-5, `${name}: ${g}`);
+    const g = selectionOpeningGap(0, 0, 70, fx, fy, side / 2);
+    assert.ok(Math.abs(g) < 1e-4, `${name}: edge ${g} from the round rim`);
   }
 });
 
-test("dense heavy-tailed clouds: an even rounded opening at every selection size", () => {
+test("dense heavy-tailed clouds: an even ROUND opening at every selection size", () => {
   const cases: Array<[string, (n: N) => boolean, number]> = [
     ["tiny grown to 70", (n) => n.side < 12, 70],
     ["large grown to 88", (n) => n.side > 34 && n.side < 88 / 1.25 + 1, 88],

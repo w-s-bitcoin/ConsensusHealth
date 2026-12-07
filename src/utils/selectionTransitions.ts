@@ -4,15 +4,17 @@
  *
  * Each layer owns: the selected node, its target scale, its neighbour offsets
  * (always measured from BASE positions), and its own animation progress `u`.
- * Every frame a touched node is drawn at   base + Σ_layers(w · offset)   with
+ * Every frame a touched node starts at   base + Σ_layers(w · offset)   with
  * w = u, except that when the layers' u sum exceeds 1 (mid-switch) the weights are
  * normalised to w = u / Σu — a convex blend of base and each layer's order-safe
  * layout, so neighbours keep their local order (see `apply`). Each layer's node is
  * drawn at   1 + (targetScale − 1) · u   (scale is not normalised). So on a switch the old avatar
  * shrinks while the new one grows, and neighbours glide between the two rings —
  * nothing snaps. Re-selecting a node that is still shrinking promotes its layer
- * back from its current `u` (no size jump). A node leaves the touched set as soon
- * as no layer moves it, restoring its exact base position (no drift).
+ * back from its current `u` (no size jump). During animation a bounded local
+ * separation pass also prevents overlaps between the interpolated layouts;
+ * nearby bystanders can yield transiently. Layer and transient offsets both
+ * restore exact base positions when no longer needed (no drift).
  *
  * Pure state + arithmetic; time is passed in. The caller applies positions/scales
  * and schedules frames.
@@ -43,11 +45,20 @@ export type TransitionTiming = {
   worldToScreen?: number;
 };
 
+/** In-flight separation passes per frame and the clearance they restore. */
+const IN_FLIGHT_PASSES = 8;
+const IN_FLIGHT_GAP = 0.5;
+
 export class SelectionTransitions<N extends Positioned> {
   incoming: SelectionLayer<N> | null = null;
   outgoing: SelectionLayer<N>[] = [];
   /** Base position of every node currently moved by any layer. */
   private base = new Map<N, { x: number; y: number }>();
+  /**
+   * Optional: every drawn node. Untouched ones near the moving neighbourhood take
+   * part in the in-flight separation (nudged transiently, restored exactly).
+   */
+  population: readonly N[] | null = null;
 
   get active(): boolean {
     return this.incoming != null || this.outgoing.length > 0;
@@ -225,6 +236,156 @@ export class SelectionTransitions<N extends Positioned> {
     const referenced = new Set<N>();
     for (const l of this.layers()) for (const d of l.displaced) referenced.add(d.node);
     for (const n of [...this.base.keys()]) if (!referenced.has(n)) this.base.delete(n);
+    if (this.animating) this.separateInFlight();
+  }
+
+  /**
+   * Mid-animation only: each layer's settled layout is overlap-free, but the
+   * linear glide between layouts (and between two layers' layouts mid-switch)
+   * can briefly bring two avatars together. Nudge such pairs apart along the
+   * direction that separated them in the base layout (fixed per pair: the
+   * correction never flips axis or side between frames). Moving neighbours and
+   * nearby bystanders may yield; the selected avatar never moves. Purely
+   * transient: the next frame recomputes from base + blend (bystanders included,
+   * via their recorded base), and settled frames are never touched, so end
+   * positions stay exact. Bounded: the moving neighbourhood only, a few passes.
+   */
+  private separateInFlight(): void {
+    // The current selection keeps its centre; a shrinking previous selection
+    // moves only if another layer displaces it.
+    const fixed = new Set<N>();
+    if (this.incoming) fixed.add(this.incoming.node);
+    for (const l of this.outgoing) if (!this.base.has(l.node)) fixed.add(l.node);
+    const movers = [...this.base.keys()].filter((n) => !fixed.has(n));
+    if (movers.length === 0) return;
+    // Only layer nodes are scaled; everything else draws at its own side.
+    const scale = new Map<N, number>();
+    for (const l of this.layers()) scale.set(l.node, this.scaleOf(l.node));
+    const side = (n: N) => (n.side || 0) * (scale.get(n) ?? 1);
+    let maxSide = 1;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const n of movers) {
+      maxSide = Math.max(maxSide, side(n));
+      x0 = Math.min(x0, n.x); x1 = Math.max(x1, n.x);
+      y0 = Math.min(y0, n.y); y1 = Math.max(y1, n.y);
+    }
+    for (const n of fixed) maxSide = Math.max(maxSide, side(n));
+    if (this.population) {
+      for (const n of this.population) {
+        if (this.base.has(n) || fixed.has(n)) continue;
+        const r = maxSide + (n.side || 0);
+        if (n.x >= x0 - r && n.x <= x1 + r && n.y >= y0 - r && n.y <= y1 + r) movers.push(n);
+      }
+    }
+    for (const n of fixed) maxSide = Math.max(maxSide, side(n));
+    // Flat arrays: movers (touched, then nearby bystanders) first (indices < M),
+    // then fixed obstacles.
+    const all = [...movers, ...fixed];
+    const M = movers.length;
+    const K = all.length;
+    const xs = new Float64Array(K);
+    const ys = new Float64Array(K);
+    const hs = new Float64Array(K);
+    const bxs = new Float64Array(K);
+    const bys = new Float64Array(K);
+    for (let i = 0; i < K; i++) {
+      const n = all[i]!;
+      xs[i] = n.x;
+      ys[i] = n.y;
+      hs[i] = side(n) / 2;
+      const b = this.base.get(n);
+      bxs[i] = b ? b.x : n.x;
+      bys[i] = b ? b.y : n.y;
+    }
+    // Touched neighbours always scan; a bystander scans only once nudged.
+    const touchedCount = movers.findIndex((n) => !this.base.has(n));
+    const T = touchedCount < 0 ? movers.length : touchedCount;
+    const active = new Uint8Array(K);
+    for (let i = 0; i < T; i++) active[i] = 1;
+    const cell = maxSide + 1;
+    const grid = new Map<number, number[]>();
+    const keyOf = (x: number, y: number) => (Math.floor(x / cell) + 32768) * 65536 + (Math.floor(y / cell) + 32768);
+    let moved = false;
+    for (let pass = 0; pass < IN_FLIGHT_PASSES; pass++) {
+      grid.clear();
+      for (let i = 0; i < K; i++) {
+        const k = keyOf(xs[i]!, ys[i]!);
+        const list = grid.get(k);
+        if (list) list.push(i);
+        else grid.set(k, [i]);
+      }
+      let movedThisPass = false;
+      // Mover pairs first, then fixed obstacles (which have the last word).
+      for (let phase = 0; phase < 2; phase++) {
+        for (let i = 0; i < M; i++) {
+          if (!active[i]) continue;
+          const cx = Math.floor(xs[i]! / cell);
+          const cy = Math.floor(ys[i]! / cell);
+          for (let gx = cx - 1; gx <= cx + 1; gx++) {
+            for (let gy = cy - 1; gy <= cy + 1; gy++) {
+              const list = grid.get((gx + 32768) * 65536 + (gy + 32768));
+              if (!list) continue;
+              for (const j of list) {
+                if (j === i || (j >= M) !== (phase === 1)) continue;
+                const need = hs[i]! + hs[j]! + IN_FLIGHT_GAP;
+                const dx = xs[i]! - xs[j]!;
+                const dy = ys[i]! - ys[j]!;
+                const px = need - Math.abs(dx);
+                const py = need - Math.abs(dy);
+                if (px <= 0 || py <= 0) continue;
+                // Movers share the correction; a fixed avatar (selected or
+                // untouched) takes none.
+                const fixedJ = j >= M;
+                const share = fixedJ ? 1 : 0.5;
+                // Separate along the pair's BASE-layout direction (fixed per pair,
+                // so the correction never flips axis or side between frames), by the
+                // shortest move along it that clears either axis.
+                let ux = bxs[i]! - bxs[j]!;
+                let uy = bys[i]! - bys[j]!;
+                let ul = Math.hypot(ux, uy);
+                if (ul < 1e-9) {
+                  ux = dx;
+                  uy = dy;
+                  ul = Math.hypot(ux, uy);
+                }
+                if (ul < 1e-9) {
+                  ux = 1;
+                  uy = 0;
+                  ul = 1;
+                }
+                ux /= ul;
+                uy /= ul;
+                const tx = Math.abs(ux) > 1e-9 ? (need - Math.sign(ux) * dx) / Math.abs(ux) : Infinity;
+                const ty = Math.abs(uy) > 1e-9 ? (need - Math.sign(uy) * dy) / Math.abs(uy) : Infinity;
+                const tmove = Math.min(tx, ty);
+                if (!(tmove > 0) || !Number.isFinite(tmove)) continue;
+                const step = tmove * share;
+                xs[i] = xs[i]! + ux * step;
+                ys[i] = ys[i]! + uy * step;
+                if (!fixedJ) {
+                  xs[j] = xs[j]! - ux * step;
+                  ys[j] = ys[j]! - uy * step;
+                  active[j] = 1;
+                }
+                movedThisPass = true;
+              }
+            }
+          }
+        }
+      }
+      if (!movedThisPass) break;
+      moved = true;
+    }
+    if (!moved) return;
+    for (let i = 0; i < M; i++) {
+      const n = movers[i]!;
+      if (n.x === xs[i] && n.y === ys[i]) continue;
+      // A bystander nudged this frame is tracked from its exact base, so the next
+      // apply() puts it straight back (and forgets it) once no longer needed.
+      if (!this.base.has(n)) this.base.set(n, { x: n.x, y: n.y });
+      n.x = xs[i]!;
+      n.y = ys[i]!;
+    }
   }
 
   /**

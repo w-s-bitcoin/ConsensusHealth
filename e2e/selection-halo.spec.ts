@@ -165,6 +165,21 @@ function visibleGap(sel: Rect, o: Rect) {
 }
 
 /**
+ * Edge distance from the ROUND opening (CH-SELECTION-HALO-PRIORITY): a circle
+ * through the selected avatar's rounded corners plus 0.30·side + 1 world px
+ * (selectionOpening), to a neighbour rect's nearest edge — screen px.
+ */
+function roundGap(sel: Rect, o: Rect) {
+  const s = sel.s > 0 ? sel.s : 1;
+  const side = sel.w / s;
+  const rc = Math.min(14, side * 0.22);
+  const R = ((side / 2 - rc) * Math.SQRT2 + rc + 0.3 * side + 1) * s;
+  const sx = sel.x + sel.w / 2, sy = sel.y + sel.w / 2;
+  const ox = o.x + o.w / 2, oy = o.y + o.w / 2;
+  return Math.hypot(Math.max(Math.abs(ox - sx) - o.w / 2, 0), Math.max(Math.abs(oy - sy) - o.w / 2, 0)) - R;
+}
+
+/**
  * Mean evenness over three tiny and three large selections in the controlled dense
  * scene. Measured: rule C 0.70–0.88 (tiny ≥ 0.697); previous centre-circle rule
  * 0.26–0.49 — every mean below this floor.
@@ -186,7 +201,8 @@ function evenness(sel: Rect, baseSel: Rect, base: Rect[], after: Rect[]): number
     const sx = sel.x + sel.w / 2, sy = sel.y + sel.w / 2;
     for (const o of rects) {
       if (o.src === sel.src) continue;
-      const v = visibleGap(grownBase, o);
+      // Measured from the round opening (superseded the rounded-square outline).
+      const v = roundGap(grownBase, o);
       const ox = o.x + o.w / 2, oy = o.y + o.w / 2;
       const a0 = Math.atan2(oy - sy, ox - sx);
       const half = Math.atan2(o.w / 2, Math.max(1, Math.hypot(ox - sx, oy - sy)));
@@ -260,8 +276,11 @@ test.describe("rounded selection halo", () => {
           const others = after.filter((r) => r.src !== sel.src);
           const minGap = Math.min(...others.map((o) => visibleGap(sel, o)));
           expect(minGap, `${label}: tightest visible gap`).toBeGreaterThan(0);
+          // Every neighbour EDGE stays outside the round opening (1 px rendering tolerance).
+          const rimGap = Math.min(...others.map((o) => roundGap(sel, o)));
+          expect(rimGap, `${label}: round opening clear`).toBeGreaterThan(-1);
           const even = evenness(sel, target, base, after);
-          console.log("HALO", vp.name, label, JSON.stringify({ selW: +sel.w.toFixed(1), minGap: +minGap.toFixed(1), even }));
+          console.log("HALO", vp.name, label, JSON.stringify({ selW: +sel.w.toFixed(1), minGap: +minGap.toFixed(1), rimGap: +rimGap.toFixed(1), even }));
           if (even !== null) evenBy[label.startsWith("tiny") ? "tiny" : "large"]!.push(even);
           if (label === "tiny0" || label === "large0") {
             await page.screenshot({ path: testInfo.outputPath(`halo-${vp.name}-${label}.png`) });

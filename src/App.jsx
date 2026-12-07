@@ -4046,6 +4046,8 @@ export default function App() {
   function selectionTransitions() {
     const fx = selectionFxRef.current;
     if (!fx.tr) fx.tr = new SelectionTransitions();
+    // Untouched avatars are fixed obstacles for in-flight separation.
+    fx.tr.population = nodesRef.current || null;
     return fx.tr;
   }
 
