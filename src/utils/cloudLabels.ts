@@ -27,6 +27,17 @@ export function placeCloudLabels(
     const left = Math.min(...group.map((a) => a.x));
     const right = Math.max(...group.map((a) => a.x + a.side));
     const top = Math.min(...group.map((a) => a.y));
+    // Centre over the visible avatar area, not the two most extreme portraits:
+    // a tiny outlier should not pull the caption away from the cloud's bulk.
+    const maxSide = Math.max(...group.map((a) => a.side));
+    let weightedX = 0;
+    let totalWeight = 0;
+    for (const a of group) {
+      const weight = (a.side / maxSide) ** 2;
+      weightedX += (a.x + a.side / 2) * weight;
+      totalWeight += weight;
+    }
+    const centerX = weightedX / totalWeight;
     // Let captions leave the viewport with their cloud, rather than pinning them
     // over unrelated content while the user pans/zooms.
     if (right <= 0 || left >= width || top >= height) continue;
@@ -34,7 +45,7 @@ export function placeCloudLabels(
     if (!(labelWidth > 0) || labelWidth > width - EDGE * 2) continue;
     const label: CloudLabel = {
       stance, text: text[stance], width: labelWidth, height: CLOUD_LABEL_HEIGHT,
-      x: Math.max(EDGE, Math.min(width - EDGE - labelWidth, (left + right - labelWidth) / 2)),
+      x: Math.max(EDGE, Math.min(width - EDGE - labelWidth, centerX - labelWidth / 2)),
       y: top - GAP - CLOUD_LABEL_HEIGHT,
     };
     // Closely spaced tiny clouds can have wider captions than portraits. Move

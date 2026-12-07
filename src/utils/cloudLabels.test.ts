@@ -53,3 +53,34 @@ test("caption size stays fixed across zoom and offscreen clouds do not leave pin
     assert.deepEqual(placeCloudLabels([{ ...a, ...patch }], 390, 700, words, measure), []);
   }
 });
+
+test("tiny outliers do not pull captions away from the cloud's visible area", () => {
+  const avatars = [
+    { x: 200, y: 100, side: 50, stance: "against" as const },
+    { x: 20, y: 150, side: 2, stance: "against" as const },
+  ];
+  const before = structuredClone(avatars);
+  const caption = placeCloudLabels(avatars, 600, 500, words, measure)[0];
+  const centre = caption.x + caption.width / 2;
+  assert.ok(Math.abs(centre - 225) < 1, "caption remains over the large portrait, not the bounds midpoint at 135");
+  assert.deepEqual(avatars, before);
+  const mirrored = avatars.map(a => ({ ...a, x: 600 - a.x - a.side }));
+  const other = placeCloudLabels(mirrored, 600, 500, words, measure)[0];
+  assert.ok(Math.abs(other.x + other.width / 2 - (600 - centre)) < 1e-9);
+});
+
+test("visual centre follows pan and zoom while caption size stays fixed", () => {
+  const avatars = [
+    { x: 200, y: 100, side: 30, stance: "against" as const },
+    { x: 270, y: 150, side: 50, stance: "against" as const },
+    { x: 120, y: 180, side: 3, stance: "against" as const },
+  ];
+  const initial = placeCloudLabels(avatars, 1000, 700, words, measure)[0];
+  const zoom = 1.5;
+  const pan = 40;
+  const transformed = avatars.map(a => ({ ...a, x: a.x * zoom + pan, y: a.y * zoom, side: a.side * zoom }));
+  const moved = placeCloudLabels(transformed, 1000, 700, words, measure)[0];
+  assert.ok(Math.abs(moved.x + moved.width / 2 - ((initial.x + initial.width / 2) * zoom + pan)) < 1e-9);
+  assert.equal(moved.width, initial.width);
+  assert.equal(moved.height, initial.height);
+});
