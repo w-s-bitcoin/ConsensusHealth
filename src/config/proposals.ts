@@ -249,31 +249,6 @@ export function listEnabledProposals(catalog: ProposalConfig[] = FALLBACK_PROPOS
   return [...catalog].filter((p) => p.enabled).sort((a, b) => a.order - b.order);
 }
 
-/**
- * Inactive proposals for distant-galaxy display, in stable catalog order.
- * Layout poses are keyed by proposal ID (not list index), so hiding the active
- * BIP never reshuffles the remaining galaxies.
- */
-/** Max inactive distant galaxies shown in the background (dropdown stays full). */
-export const DISTANT_GALAXIES_VISIBLE_LIMIT = 4;
-
-export function selectDistantProposals(
-  activeProposalId: unknown,
-  catalog: ProposalConfig[] = FALLBACK_PROPOSALS,
-  limit = DISTANT_GALAXIES_VISIBLE_LIMIT
-): ProposalConfig[] {
-  const list = listEnabledProposals(catalog);
-  if (list.length <= 1) return [];
-  const active = String(activeProposalId ?? "")
-    .trim()
-    .toLowerCase();
-  const others = list.filter((p) => p.id !== active);
-  const requested = Math.trunc(Number(limit));
-  const softCap = Number.isFinite(requested) && requested > 0 ? requested : DISTANT_GALAXIES_VISIBLE_LIMIT;
-  const cap = Math.max(0, Math.min(softCap, DISTANT_GALAXIES_VISIBLE_LIMIT, others.length));
-  return others.slice(0, cap);
-}
-
 export function adjacentProposals(
   id: ProposalId,
   catalog: ProposalConfig[] = FALLBACK_PROPOSALS

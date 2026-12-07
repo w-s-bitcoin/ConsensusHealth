@@ -82,6 +82,25 @@ button:focus-visible {
 
 .appHeader__search.is-open {
   z-index: 60;
+  gap: 6px;
+}
+
+/* The toggle stays visible as the close control while search is open. */
+.appHeader__search.is-open .appHeader__searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.searchToggleBtn[aria-expanded="true"] {
+  background: rgba(51, 65, 85, 0.92);
+  border-color: rgba(226, 232, 240, 0.35);
+  color: #f8fafc;
+}
+
+/* Results / no-results never run past the viewport edges. */
+.appHeader__searchDropdown {
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
 }
 
 .searchToggleBtn {
@@ -2196,164 +2215,6 @@ html[data-browser="firefox"] .stanceGlow {
   white-space: nowrap;
 }
 
-.distantGalaxies {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 5;
-  transform: translate3d(var(--gx-par-fx, 0px), var(--gx-par-fy, 0px), 0);
-  will-change: transform;
-}
-
-.distantGalaxy {
-  position: absolute;
-  /* Keep the visible galaxies near the outer edge while retaining a usable
-     click target on narrow screens. */
-  left: clamp(48px, var(--galaxy-x, 50%), calc(100% - 48px));
-  width: 112px;
-  height: 86px;
-  margin: -43px 0 0 -56px;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  pointer-events: auto;
-  padding: 0;
-  opacity: 0.44;
-  filter: saturate(0.62) blur(0.45px);
-  transform: scale(var(--galaxy-scale, 1)) rotate(var(--galaxy-rotate, 0deg));
-  transition:
-    opacity 180ms ease,
-    filter 180ms ease,
-    transform 220ms ease;
-}
-
-.distantGalaxy:disabled {
-  cursor: default;
-  opacity: 0.4;
-}
-
-.distantGalaxy:hover:not(:disabled),
-.distantGalaxy:focus-visible:not(:disabled) {
-  opacity: 1;
-  filter: saturate(1) blur(0);
-  outline: none;
-  transform: scale(calc(var(--galaxy-scale, 1) * 1.08)) rotate(var(--galaxy-rotate, 0deg));
-}
-
-.distantGalaxy--static:hover:not(:disabled),
-.distantGalaxy--static:focus-visible:not(:disabled) {
-  transform: scale(var(--galaxy-scale, 1)) rotate(var(--galaxy-rotate, 0deg));
-  filter: saturate(1) blur(0);
-  opacity: 1;
-}
-
-.distantGalaxy__core {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 4px;
-  display: block;
-  height: 48px;
-  border-radius: 50%;
-  overflow: hidden;
-  background:
-    radial-gradient(ellipse at center, rgba(255, 255, 255, 0.44) 0 3%, transparent 14%),
-    conic-gradient(from 18deg at 50% 50%, transparent 0 8%, var(--galaxy-accent) 11%, transparent 18% 36%, var(--galaxy-glow) 43%, transparent 51% 68%, var(--galaxy-accent) 76%, transparent 84% 100%);
-  filter: drop-shadow(0 0 10px var(--galaxy-glow));
-  opacity: 0.62;
-  transform: rotate(-14deg) scaleY(0.72);
-  transition: opacity 180ms ease, filter 180ms ease;
-}
-
-.distantGalaxy:hover:not(:disabled) .distantGalaxy__core,
-.distantGalaxy:focus-visible:not(:disabled) .distantGalaxy__core {
-  opacity: 1;
-  filter: drop-shadow(0 0 15px var(--galaxy-glow));
-}
-
-.distantGalaxy__dust {
-  position: absolute;
-  inset: -8%;
-  border-radius: 50%;
-  background:
-    radial-gradient(ellipse at 35% 45%, color-mix(in srgb, var(--galaxy-glow) 42%, transparent) 0 18%, transparent 46%),
-    radial-gradient(ellipse at 68% 58%, color-mix(in srgb, var(--galaxy-accent) 28%, transparent) 0 14%, transparent 40%);
-  opacity: 0.85;
-  pointer-events: none;
-}
-
-.distantGalaxy__arms {
-  position: absolute;
-  inset: 7px 9px;
-  border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--galaxy-accent) 62%, transparent);
-  border-left-color: transparent;
-  border-right-color: transparent;
-  transform: rotate(24deg);
-  box-shadow: inset 0 0 12px var(--galaxy-glow), 0 0 8px var(--galaxy-glow);
-  pointer-events: none;
-}
-
-.distantGalaxy__star {
-  position: absolute;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 4px color-mix(in srgb, var(--galaxy-accent) 70%, #fff);
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.distantGalaxy__bulge {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  transform: translate(-50%, -50%) scaleY(1.4);
-  background: radial-gradient(circle, #fff 0 8%, var(--galaxy-accent) 34%, transparent 72%);
-  box-shadow: 0 0 16px var(--galaxy-accent), 0 0 28px var(--galaxy-glow);
-  pointer-events: none;
-}
-
-.distantGalaxy__label {
-  position: absolute;
-  left: 50%;
-  /* Sit just above the visible ellipse instead of floating at the button edge. */
-  top: 22px;
-  width: min(148px, 22vw);
-  max-width: 160px;
-  transform: translateX(-50%);
-  display: grid;
-  gap: 1px;
-  color: rgba(226, 232, 240, 0.28);
-  font-size: 8px;
-  line-height: 1.2;
-  letter-spacing: 0.14em;
-  text-align: center;
-  text-transform: uppercase;
-  text-shadow: 0 0 10px rgba(15, 23, 42, 0.95);
-  transition: color 180ms ease, opacity 180ms ease;
-  pointer-events: none;
-}
-
-.distantGalaxy__label strong {
-  color: color-mix(in srgb, var(--galaxy-accent) 38%, rgba(226, 232, 240, 0.32));
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-
-.distantGalaxy:hover:not(:disabled) .distantGalaxy__label,
-.distantGalaxy:focus-visible:not(:disabled) .distantGalaxy__label {
-  color: rgba(226, 232, 240, 0.78);
-}
-
-.distantGalaxy:hover:not(:disabled) .distantGalaxy__label strong,
-.distantGalaxy:focus-visible:not(:disabled) .distantGalaxy__label strong {
-  color: color-mix(in srgb, var(--galaxy-accent) 72%, rgba(226, 232, 240, 0.55));
-}
-
 .galaxyTravelOverlay {
   position: absolute;
   inset: 0;
@@ -2371,6 +2232,64 @@ html[data-browser="firefox"] .stanceGlow {
     radial-gradient(circle at 78% 68%, rgba(255, 255, 255, 0.035) 0%, transparent 40%);
   transform: translate3d(var(--gx-par-nx, 0px), var(--gx-par-ny, 0px), 0);
   will-change: transform;
+}
+
+/* In-shell status for the active question after the first load (loading, or a
+   destination-scoped error with Retry). The spinner fades in late so fast or
+   prefetched switches show nothing. */
+.galaxyLoadState {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(226, 232, 240, 0.72);
+  pointer-events: none;
+  animation: galaxyLoadStateFadeIn 240ms ease-out 180ms both;
+}
+
+.galaxyLoadState--error {
+  display: block;
+  width: min(520px, calc(100vw - 32px));
+  box-sizing: border-box;
+  pointer-events: auto;
+  animation: none;
+}
+
+.galaxyLoadState__spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(226, 232, 240, 0.18);
+  border-top-color: rgba(226, 232, 240, 0.75);
+  animation: galaxyLoadStateSpin 0.8s linear infinite;
+}
+
+@keyframes galaxyLoadStateSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes galaxyLoadStateFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .galaxyLoadState__spinner {
+    animation-duration: 2.4s;
+  }
 }
 
 .galaxyEmptyState {
@@ -2397,19 +2316,7 @@ html[data-browser="firefox"] .stanceGlow {
   line-height: 1.45;
 }
 
-@media (max-width: 720px) {
-  .distantGalaxy {
-    transform: scale(calc(var(--galaxy-scale, 1) * 0.9)) rotate(var(--galaxy-rotate, 0deg));
-  }
-
-  .distantGalaxy:hover:not(:disabled),
-  .distantGalaxy:focus-visible:not(:disabled) {
-    transform: scale(calc(var(--galaxy-scale, 1) * 0.97)) rotate(var(--galaxy-rotate, 0deg));
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .distantGalaxy--static .distantGalaxy__core,
   .galaxyHeaderNav__trigger,
   .galaxyHeaderNav__chevron,
   .galaxyHeaderNav__github {
@@ -3726,4 +3633,18 @@ html[data-browser="firefox"] .stanceGlow {
 .manualPickerTab:focus-visible {
   outline: 2px solid #facc15;
   outline-offset: 2px;
+}
+
+/* Footer disclaimer never runs under the Statistics/Donate bar (right: 18px).
+   Wide screens: cap its width beside the bar (measured --ch-bottom-bar-w).
+   Phones: lift it above the bar (bar: 18px from the bottom, 36px tall). */
+.footerNote {
+  max-width: calc(100vw - 12px - var(--ch-bottom-bar-w, 240px) - 18px - 16px);
+}
+
+@media (max-width: 720px) {
+  .footerNote {
+    bottom: calc(18px + 36px + 8px) !important;
+    max-width: calc(100vw - 24px);
+  }
 }

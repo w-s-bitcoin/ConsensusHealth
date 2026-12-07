@@ -318,3 +318,16 @@ test("dense cluster: switches and rapid A->B->A keep every local neighbour order
   assert.ok(frames > 300);
   assert.deepEqual(snap(nodes), base, "exact base after all switches");
 });
+
+test("basePositionOf returns the undisplaced layout position while neighbours are pushed", () => {
+  const nodes = cloud();
+  const before = new Map(nodes.map((n) => [n, { x: n.x, y: n.y }]));
+  const sel = nodes[0]!;
+  const tr = new SelectionTransitions<N>();
+  tr.select(sel, 0, TIMING, builder(nodes, sel));
+  run(tr, nodes, 0, 700);
+  const moved = nodes.filter((n) => n.x !== before.get(n)!.x || n.y !== before.get(n)!.y);
+  assert.ok(moved.length > 0, "selection displaced some neighbours");
+  // New-arrival flights land on these: never on a temporarily pushed spot.
+  for (const n of nodes) assert.deepEqual(tr.basePositionOf(n), before.get(n));
+});

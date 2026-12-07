@@ -48,7 +48,7 @@ test.afterAll(async () => {
   await pool.end();
 });
 
-type Frame = { h: string; img: number; srcs: string[] };
+type Frame = { h: string; img: number; paint: number; srcs: string[] };
 /** The three real drawImage call shapes (Parameters<> would keep only the 9-arg overload). */
 type DrawImageArgs =
   | [CanvasImageSource, number, number]
@@ -73,7 +73,7 @@ async function instrument(page: Page) {
     const header = () => document.querySelector(".galaxyHeaderNav__current")?.textContent?.trim() || "-";
     const flush = () => {
       if (!w.__cur) return;
-      w.__frames.push({ h: w.__cur.h, img: w.__cur.img, srcs: [...w.__cur.srcSet] });
+      w.__frames.push({ h: w.__cur.h, img: w.__cur.img, paint: w.__cur.paint, srcs: [...w.__cur.srcSet] });
       if (w.__cur.rects.length) w.__lastRects[w.__cur.h] = w.__cur.rects;
       w.__cur = null;
     };
@@ -83,10 +83,19 @@ async function instrument(page: Page) {
     proto.clearRect = function (...a: Parameters<typeof clear>) {
       if (isMain(this.canvas) && a[0] === 0 && a[1] === 0) {
         flush();
-        w.__cur = { h: header(), img: 0, rects: [], srcs: [], srcSet: new Set() };
+        w.__cur = { h: header(), img: 0, paint: 0, rects: [], srcs: [], srcSet: new Set() };
       }
       return clear.apply(this, a);
     };
+    // Every other paint on the main canvas (avatars' glows/rings, explanation
+    // badges, cloud captions, halos) counts too: an unowned frame paints nothing.
+    for (const name of ["fill", "stroke", "fillText", "strokeText", "fillRect"] as const) {
+      const orig = proto[name] as unknown as (...a: unknown[]) => unknown;
+      (proto as unknown as Record<string, unknown>)[name] = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
+        if (isMain(this.canvas) && w.__cur) w.__cur.paint += 1;
+        return orig.apply(this, a);
+      };
+    }
     proto.drawImage = function (this: CanvasRenderingContext2D, ...a: DrawImageArgs) {
       const src = a[0] as unknown;
       // Intro snapshot capture: main canvas copied into the offscreen snapshot.
@@ -115,6 +124,8 @@ async function instrument(page: Page) {
           w.__snapStale.push(-1);
         }
       }
+      // Any image or bitmap blit onto the main canvas is a paint.
+      if (isMain(this.canvas) && w.__cur) w.__cur.paint += 1;
       if (isMain(this.canvas) && w.__cur && src instanceof HTMLImageElement && a.length === 5) {
         const t = this.getTransform();
         const v = a as unknown as [unknown, number, number, number, number];
@@ -373,7 +384,13 @@ test.describe("galaxy switch ownership (desktop)", () => {
     await switchQuestion(page, "/bip/448");
     await expect(page.getByRole("alert")).toContainText("having trouble loading", { timeout: 20_000 });
     const whileFailed = await frames(page);
-    expect(whileFailed.filter((f) => f.h === "BIP448").length, "nothing drawn under BIP448 while it failed").toBe(0);
+    // The page shell (and so the canvas) stays mounted across a switch, so the
+    // canvas may be CLEARED under the new header; nothing may be PAINTED there —
+    // no avatar, glow, badge, caption or halo (every paint call is counted).
+    expect(
+      whileFailed.filter((f) => f.h === "BIP448" && (f.img > 0 || f.paint > 0)),
+      "nothing painted under BIP448 while it failed"
+    ).toEqual([]);
     expect(whileFailed.filter((f) => f.h !== "BIP110" && f.img > 0).length, "no avatars under any other header").toBe(0);
     fail = false;
     await page.getByRole("button", { name: "Retry" }).click();

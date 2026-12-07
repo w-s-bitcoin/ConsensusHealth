@@ -97,8 +97,10 @@ test("header BIP nav is a centered dropdown without prev/next controls", () => {
   assert.doesNotMatch(headerSrc, /position:\s*absolute/);
 });
 
-test("distant galaxies are interactive travel shortcuts with capped neighbors", () => {
-  const distantSrc = fs.readFileSync(path.join(here, "DistantGalaxies.jsx"), "utf8");
+test("background galaxy shortcuts are removed; dropdown and overview navigation stay", () => {
+  // Owner decision 2026-12-07: no floating background shortcuts on any viewport.
+  assert.equal(fs.existsSync(path.join(here, "DistantGalaxies.jsx")), false);
+  assert.equal(fs.existsSync(path.join(here, "..", "utils", "distantGalaxyLayout.ts")), false);
   const headerSrc = fs.readFileSync(path.join(here, "GalaxyHeaderNav.jsx"), "utf8");
   const chromeSrc = fs.readFileSync(
     path.join(here, "..", "features", "consensusUniverse", "ConsensusUniverseChrome.jsx"),
@@ -106,29 +108,18 @@ test("distant galaxies are interactive travel shortcuts with capped neighbors", 
   );
   const appSrc = fs.readFileSync(path.join(here, "..", "App.jsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(here, "..", "index.css"), "utf8");
-  assert.match(distantSrc, /selectDistantProposals/);
-  assert.match(distantSrc, /DISTANT_GALAXIES_VISIBLE_LIMIT/);
-  assert.match(distantSrc, /distantLayout\(p\.id\)/);
-  assert.doesNotMatch(distantSrc, /distantLayout\(p\.id,\s*i\)/);
-  assert.match(distantSrc, /onNavigate/);
-  assert.match(distantSrc, /<button/);
-  assert.match(distantSrc, /aria-label/);
-  assert.match(distantSrc, /Travel to/);
-  assert.doesNotMatch(distantSrc, /Travel affordance|Travel »/);
-  assert.match(distantSrc, /distantGalaxy__label/);
-  assert.match(cssSrc, /\.distantGalaxy__label\s*\{[\s\S]*?top:\s*22px/);
-  assert.match(cssSrc, /\.distantGalaxy:hover/);
-  assert.match(cssSrc, /scale\(calc\(var\(--galaxy-scale, 1\) \* 1\.08\)\)/);
-  assert.match(cssSrc, /--gx-par-fx/);
-  assert.match(appSrc, /showDistantGalaxies=\{!equalAvatarSizeEnabled\}/);
-  assert.doesNotMatch(appSrc, /showDistantGalaxies=\{defaultAccountFilterActive\}/);
+  const proposalsSrc = fs.readFileSync(path.join(here, "..", "config", "proposals.ts"), "utf8");
+  for (const src of [appSrc, chromeSrc]) {
+    assert.doesNotMatch(src, /DistantGalaxies|showDistantGalaxies|distantGalaxy/);
+  }
+  assert.doesNotMatch(cssSrc, /\.distantGalax/);
+  assert.doesNotMatch(cssSrc + appSrc, /--gx-par-f[xy]/);
+  assert.doesNotMatch(proposalsSrc, /selectDistantProposals|DISTANT_GALAXIES_VISIBLE_LIMIT/);
+  // The near parallax star layer and travel overlay remain.
+  assert.match(chromeSrc, /galaxyParallaxLayer/);
+  assert.match(chromeSrc, /GalaxyTravelOverlay/);
   assert.match(appSrc, /equalAvatarSizeEnabled/);
   assert.match(appSrc, /onOverview=\{goToOverview\}/);
-  // Other account filters must not control distant-galaxy visibility.
-  assert.doesNotMatch(
-    appSrc,
-    /showDistantGalaxies=\{[^}]*plebsMode|showDistantGalaxies=\{[^}]*joinDateFilterActive|showDistantGalaxies=\{[^}]*followerFilterActive/
-  );
   assert.match(appSrc, /statsActionLabel/);
   assert.match(appSrc, /statsModalCopy/);
   assert.match(appSrc, /statsForProposalId/);

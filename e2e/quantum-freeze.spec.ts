@@ -543,14 +543,12 @@ test.describe("Q4 — answering the question", () => {
 test.describe("Q5 — navigation", () => {
   test.use({ reducedMotion: "reduce" });
 
-  test("dropdown lists the topic, all four BIPs and the overview; distant galaxies reach every BIP", async ({ page }) => {
+  test("dropdown lists the topic, all four BIPs and the overview, and reaches every question", async ({ page }) => {
     await page.goto("/");
     await expectLanding(page);
-    const distant = page.locator(".distantGalaxy");
-    await expect(distant).toHaveCount(4, { timeout: 30_000 });
-    const labels = await distant.evaluateAll((els) => els.map((e) => e.querySelector("strong")?.textContent));
-    // Runtime titles come from /api/proposals (DB `name`), e.g. "BIP54".
-    expect(labels).toEqual(["BIP110", "BIP54", "BIP448", "BIP460"]);
+    // Background galaxy shortcuts were removed (owner, 2026-12-07): the dropdown
+    // is the in-galaxy route to every question.
+    await expect(page.locator(".distantGalaxy, .distantGalaxies")).toHaveCount(0);
 
     await page.locator(".galaxyHeaderNav__trigger").click();
     const options = page.getByRole("listbox", { name: "Proposals and questions" }).getByRole("option");
@@ -562,7 +560,12 @@ test.describe("Q5 — navigation", () => {
     await expect(await headerTitle(page)).toHaveText("BIP110");
     await expect(page.getByLabel("Final locked snapshot")).toBeVisible();
 
-    await distant.filter({ hasText: "Coin freeze" }).click();
+    await page.locator(".galaxyHeaderNav__trigger").click();
+    await page
+      .getByRole("listbox", { name: "Proposals and questions" })
+      .getByRole("option")
+      .filter({ hasText: "Coin freeze" })
+      .click();
     await page.waitForURL((u) => u.pathname === `/topic/${TOPIC}`);
     await expect(await headerTitle(page)).toHaveText("Coin freeze");
   });

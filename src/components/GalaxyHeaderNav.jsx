@@ -29,6 +29,8 @@ export function GalaxyHeaderNav({
   disabled = false,
   onNavigate,
   onOverview,
+  /** Optional navigation-intent hint (roster prefetch). */
+  onPrefetch,
 }) {
   const list = useMemo(() => listEnabledProposals(catalog), [catalog]);
   const current = getProposalById(proposalId, list) || list[0];
@@ -47,6 +49,25 @@ export function GalaxyHeaderNav({
   const infoRef = useRef(null);
   const restoreFocusAfterTravelRef = useRef(false);
   const listboxId = useId();
+
+  // Prefetch intent needs a short hover dwell so sweeping the list is cheap.
+  const prefetchTimerRef = useRef(0);
+  function cancelPrefetch() {
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = 0;
+  }
+  function schedulePrefetch(id) {
+    cancelPrefetch();
+    if (!onPrefetch) return;
+    prefetchTimerRef.current = setTimeout(() => {
+      prefetchTimerRef.current = 0;
+      onPrefetch(id);
+    }, 150);
+  }
+  useEffect(() => () => cancelPrefetch(), []);
+  useEffect(() => {
+    if (!open) cancelPrefetch();
+  }, [open]);
 
   function focusTrigger() {
     triggerRef.current?.focus?.();
@@ -117,8 +138,10 @@ export function GalaxyHeaderNav({
       closeMenu({ restoreFocus: true });
       return;
     }
-    closeMenu({ restoreFocus: false });
-    restoreFocusAfterTravelRef.current = true;
+    // The trigger stays enabled during travel (latest pick wins), so focus can
+    // return to it right away; restoreFocusAfterTravelRef still covers a parent
+    // that disables the trigger.
+    closeMenu({ restoreFocus: true });
     onOverview?.();
   }
 
@@ -127,12 +150,9 @@ export function GalaxyHeaderNav({
       closeMenu({ restoreFocus: true });
       return;
     }
-    if (id === current?.id) {
-      closeMenu({ restoreFocus: true });
-      return;
-    }
-    closeMenu({ restoreFocus: false });
-    restoreFocusAfterTravelRef.current = true;
+    closeMenu({ restoreFocus: true });
+    // Picking the question already shown still reaches the parent: it ends an
+    // in-flight travel there (navIntent), and is otherwise a no-op.
     onNavigate?.(id);
   }
 
@@ -310,7 +330,14 @@ export function GalaxyHeaderNav({
                     }`}
                     aria-selected={selected}
                     tabIndex={optionIndex === activeIndex ? 0 : -1}
-                    onMouseEnter={() => setActiveIndex(optionIndex)}
+                    onMouseEnter={() => {
+                      setActiveIndex(optionIndex);
+                      if (!selected) schedulePrefetch(p.id);
+                    }}
+                    onMouseLeave={cancelPrefetch}
+                    onFocus={() => {
+                      if (!selected) onPrefetch?.(p.id);
+                    }}
                     onKeyDown={(e) => onOptionKeyDown(e, optionIndex)}
                     onClick={() => selectProposal(p.id)}
                     style={{

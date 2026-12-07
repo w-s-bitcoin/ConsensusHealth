@@ -536,3 +536,124 @@ test("deferred events = in the galaxy roster but not drawn; non-roster accounts 
   );
   assert.deepEqual(deferred.map((e) => e.xUserId), ["hidden"]);
 });
+
+import { computeStagingGrid, STAGING_ROW_GAP_PX } from "./newStancesIntro.js";
+
+test("staging wraps into balanced, centred rows that stay inside the viewport without overlaps", () => {
+  const views = [
+    { cw: 320, ch: 568 },
+    { cw: 390, ch: 844 },
+    { cw: 844, ch: 390 },
+    { cw: 1280, ch: 800 },
+  ];
+  for (const v of views) {
+    const view = {
+      ...v,
+      headerHeight: 56,
+      scale: 1,
+      tx: 0,
+      ty: 0,
+      stanceCenterX: { against: v.cw * 0.25, neutral: v.cw * 0.5, approve: v.cw * 0.75 },
+    };
+    for (let count = 1; count <= INTRO_MAX_USERS; count++) {
+      const items = Array.from({ length: count }, (_, i) => ({ xUserId: `u${i}`, handle: `h${i}` }));
+      const layouts = [...computeStagingLayouts(items, view).values()];
+      const { side, perRow, rows } = computeStagingGrid(count, view);
+      assert.equal(layouts.length, count);
+      assert.ok(side >= 42, `${v.cw}: readable size (${side})`);
+      assert.equal(rows, Math.ceil(count / perRow));
+      // Balanced: row lengths differ by at most one.
+      const perRowCounts = new Map<number, number>();
+      for (const l of layouts) perRowCounts.set(l.sy, (perRowCounts.get(l.sy) || 0) + 1);
+      const lengths = [...perRowCounts.values()];
+      assert.ok(Math.max(...lengths) - Math.min(...lengths) <= 1, `${v.cw}/${count}: balanced rows ${lengths}`);
+      // Inside the viewport, no overlaps.
+      for (const l of layouts) {
+        assert.ok(l.sx - side / 2 >= 0 && l.sx + side / 2 <= v.cw, `${v.cw}/${count}: inside horizontally`);
+      }
+      for (let i = 0; i < layouts.length; i++)
+        for (let j = i + 1; j < layouts.length; j++) {
+          const a = layouts[i]!, b = layouts[j]!;
+          assert.ok(Math.abs(a.sx - b.sx) >= side || Math.abs(a.sy - b.sy) >= side, `${v.cw}/${count}: no overlap`);
+        }
+      // Each row is centred.
+      for (const sy of perRowCounts.keys()) {
+        const row = layouts.filter((l) => l.sy === sy);
+        const mid = (Math.min(...row.map((l) => l.sx)) + Math.max(...row.map((l) => l.sx))) / 2;
+        assert.ok(Math.abs(mid - v.cw / 2) < 1, `${v.cw}/${count}: row centred`);
+      }
+      // The panel covers every staged avatar and fits on screen.
+      const panel = computeStagingPanelBounds(count, side, view);
+      assert.ok(panel.x >= 0 && panel.x + panel.w <= v.cw, `${v.cw}/${count}: panel width`);
+      assert.ok(panel.y + panel.h <= v.ch, `${v.cw}/${count}: panel height`);
+      for (const l of layouts) assert.ok(l.sy + side / 2 <= panel.y + panel.h, `${v.cw}/${count}: avatar inside panel`);
+      if (rows > 1) {
+        const ys = [...perRowCounts.keys()].sort((a, b) => a - b);
+        assert.ok(Math.abs(ys[1]! - ys[0]! - (side + STAGING_ROW_GAP_PX)) < 1e-9);
+      }
+    }
+  }
+  // A narrow phone with the full batch really wraps (the previous single row
+  // shrank to the 42 px floor and overflowed 320 px).
+  const narrow = computeStagingGrid(9, { cw: 320, ch: 568, headerHeight: 56, scale: 1, tx: 0, ty: 0, stanceCenterX: { against: 0, neutral: 0, approve: 0 } });
+  assert.ok(narrow.rows >= 2);
+});
+
+import { refreshIntroLandingTargets } from "./newStancesIntro.js";
+
+function introItem(xUserId: string, landed = false) {
+  return {
+    eventId: 1,
+    xUserId,
+    handle: xUserId,
+    stance: "approve" as const,
+    createdAt: "2026-01-01T00:00:00Z",
+    avatarUrl: "",
+    finalX: -1,
+    finalY: -1,
+    finalSide: 10,
+    stagingSx: 0,
+    stagingSy: 0,
+    stagingSidePx: 48,
+    flightStart: 0,
+    flightEnd: 0,
+    landed,
+    opacity: 1,
+  };
+}
+
+test("landing targets: live base positions are used (never a displaced spot)", () => {
+  const items = [introItem("1"), introItem("2")];
+  const nodes = [
+    { x_user_id: "1", x: 105, y: 205, side: 20 },
+    { x_user_id: "2", x: 300, y: 400, side: 30 },
+  ];
+  const base = new Map([[nodes[0]!, { x: 100, y: 200 }]]); // node 1 pushed by a selection
+  const ok = refreshIntroLandingTargets(items, nodes, (n) => base.get(n) ?? { x: n.x, y: n.y }, true);
+  assert.equal(ok, true);
+  assert.deepEqual([items[0]!.finalX, items[0]!.finalY, items[0]!.finalSide], [100, 200, 20]);
+  assert.deepEqual([items[1]!.finalX, items[1]!.finalY, items[1]!.finalSide], [300, 400, 30]);
+});
+
+test("landing targets: a target that disappeared before takeoff → nothing changes, caller interrupts", () => {
+  const items = [introItem("1"), introItem("gone")];
+  const nodes = [{ x_user_id: "1", x: 10, y: 20, side: 5 }];
+  const ok = refreshIntroLandingTargets(items, nodes, (n) => ({ x: n.x, y: n.y }), true);
+  assert.equal(ok, false);
+  assert.equal(items[0]!.finalX, -1, "all-or-nothing: no partial update");
+});
+
+test("landing targets: foreign scene or non-finite position → refused", () => {
+  const items = [introItem("1")];
+  const nodes = [{ x_user_id: "1", x: 10, y: 20, side: 5 }];
+  assert.equal(refreshIntroLandingTargets(items, nodes, (n) => ({ x: n.x, y: n.y }), false), false);
+  assert.equal(refreshIntroLandingTargets(items, nodes, () => ({ x: Number.NaN, y: 1 }), true), false);
+});
+
+test("landing targets: already-landed items are left alone and do not need a node", () => {
+  const items = [introItem("landed", true), introItem("1")];
+  const nodes = [{ x_user_id: "1", x: 10, y: 20, side: 5 }];
+  assert.equal(refreshIntroLandingTargets(items, nodes, (n) => ({ x: n.x, y: n.y }), true), true);
+  assert.equal(items[0]!.finalX, -1);
+  assert.equal(items[1]!.finalX, 10);
+});

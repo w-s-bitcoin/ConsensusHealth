@@ -227,6 +227,15 @@ export class SelectionTransitions<N extends Positioned> {
     for (const n of [...this.base.keys()]) if (!referenced.has(n)) this.base.delete(n);
   }
 
+  /**
+   * The node's undisplaced (layout) position. Nodes no selection layer has
+   * touched are already at base, so their current position is returned.
+   */
+  basePositionOf(n: N): { x: number; y: number } {
+    const b = this.base.get(n);
+    return b ? { x: b.x, y: b.y } : { x: n.x, y: n.y };
+  }
+
   /** Drop everything immediately and restore every touched node to base. */
   clear(): void {
     for (const [n, b] of this.base) {

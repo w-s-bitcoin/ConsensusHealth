@@ -1,6 +1,5 @@
 import React from "react";
 import { GalaxyHeaderNav } from "../../components/GalaxyHeaderNav";
-import { DistantGalaxies } from "../../components/DistantGalaxies";
 import { GalaxyTravelOverlay } from "../../components/GalaxyTravelOverlay";
 
 /** Lazy-loaded multi-galaxy chrome (header + overlays). */
@@ -11,12 +10,12 @@ export default function ConsensusUniverseChrome({
   disabled,
   onNavigate,
   onOverview,
+  onPrefetch,
   reducedMotion,
   parallaxRef,
   travel,
   fromProposal,
   toProposal,
-  showDistantGalaxies = true,
 }) {
   if (slot === "header") {
     return (
@@ -26,22 +25,16 @@ export default function ConsensusUniverseChrome({
         disabled={disabled}
         onNavigate={onNavigate}
         onOverview={onOverview}
+        onPrefetch={onPrefetch}
       />
     );
   }
 
   return (
     <>
+      {/* Background galaxy shortcuts were removed (owner decision 2026-12-07); every
+          galaxy stays reachable from the header dropdown and the Overview. */}
       <div ref={parallaxRef} className="galaxyParallaxLayer" aria-hidden="true" />
-      {showDistantGalaxies ? (
-        <DistantGalaxies
-          activeProposalId={proposalId}
-          catalog={catalog}
-          reducedMotion={reducedMotion}
-          disabled={disabled}
-          onNavigate={onNavigate}
-        />
-      ) : null}
       <GalaxyTravelOverlay
         active={Boolean(travel)}
         fromProposal={fromProposal}

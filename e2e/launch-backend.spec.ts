@@ -1,5 +1,4 @@
 import type { Page } from "@playwright/test";
-import { CANONICAL_DISTANT_SLOTS } from "../src/utils/distantGalaxyLayout";
 import {
   alternateTestClientIp,
   expect,
@@ -695,13 +694,6 @@ test.describe("10 — keyboard / focus / reduced motion", () => {
     await expect(termsBtn).toBeFocused();
   });
 
-  test("reduced motion marks distant galaxies static", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.goto("/bip/54");
-    await page.waitForSelector(".distantGalaxy", { timeout: 30_000 });
-    const staticCount = await page.locator(".distantGalaxy--static").count();
-    expect(staticCount).toBeGreaterThan(0);
-  });
 });
 
 test.describe("10b — Name the PoW change fork page retired", () => {
@@ -728,12 +720,13 @@ test.describe("10b — Name the PoW change fork page retired", () => {
     { name: "phone", width: 390, height: 844 },
     { name: "1280", width: 1280, height: 800 },
   ]) {
-    test(`no discovery star at ${vp.name}; ordinary and side galaxies remain`, async ({ page }, testInfo) => {
+    test(`no discovery star at ${vp.name}; the galaxy and its header remain`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       for (const path of ["/", "/bip/54"]) {
         await page.goto(path);
         await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
-        await expect(page.locator(".distantGalaxy").first()).toBeVisible({ timeout: 15_000 });
+        // Background galaxy shortcuts were removed for everyone (owner, 2026-12-07).
+        await expect(page.locator(".distantGalaxy, .distantGalaxies")).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Discover a hidden galaxy" })).toHaveCount(0);
         await expect(page.locator(".hiddenGalaxyStar")).toHaveCount(0);
       }
@@ -813,7 +806,7 @@ test.describe("10b — Name the PoW change fork page retired", () => {
     expect(await page.evaluate(() => sessionStorage.getItem("consensushealth:loginReturn:v2"))).toBeNull();
   });
 
-  test("Options still offer the supported views; equal-size hides then restores side galaxies", async ({ page }) => {
+  test("Options still offer the supported views; equal-size on and off shows no side galaxies", async ({ page }) => {
     await page.goto("/bip/54");
     await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "Options" }).click();
@@ -826,7 +819,8 @@ test.describe("10b — Name the PoW change fork page retired", () => {
     await expect(page.locator(".distantGalaxy")).toHaveCount(0);
     await page.getByLabel("Equal avatar size").uncheck();
     await page.getByRole("button", { name: "Options" }).click();
-    await expect(page.locator(".distantGalaxy").first()).toBeVisible({ timeout: 15_000 });
+    // Background shortcuts were removed for everyone (owner, 2026-12-07).
+    await expect(page.locator(".distantGalaxy")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Discover a hidden galaxy" })).toHaveCount(0);
   });
 
@@ -834,8 +828,14 @@ test.describe("10b — Name the PoW change fork page retired", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/bip/54");
     await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+    await page.locator(".galaxyHeaderNav__trigger").click();
     const t0 = Date.now();
-    await page.locator(".distantGalaxy").first().click();
+    await page
+      .getByRole("listbox", { name: "Proposals and questions" })
+      .getByRole("option", { selected: false })
+      .filter({ hasNotText: "All proposals" })
+      .first()
+      .click();
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 5_000 }).not.toBe("/bip/54");
     expect(Date.now() - t0).toBeLessThan(5_000);
   });
@@ -853,41 +853,21 @@ test.describe("10b — Name the PoW change fork page retired", () => {
 });
 
 test.describe("11 — viewports + galaxy slots + travel + overflow", () => {
-  test("distant galaxy slots use fixed percent left/top; active hidden", async ({ page }) => {
+  test("travel by catalog identity from the dropdown; the active question stays selected", async ({ page }) => {
     await page.goto("/bip/54");
-    await page.waitForSelector(".distantGalaxy", { timeout: 30_000 });
-    // Identify each distant galaxy by proposal id via the live catalog title,
-    // never by list position (the landing topic now sorts first).
+    await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(".distantGalaxy")).toHaveCount(0);
     const catalog = (await page.evaluate(async () => (await fetch("/api/proposals")).json())) as {
       items: Array<{ id: string; title: string }>;
     };
-    const idByTitle = new Map(catalog.items.map((p) => [p.title, p.id]));
-    const slots = await page.locator(".distantGalaxy").evaluateAll((nodes) =>
-      nodes.map((el) => {
-        const style = (el as HTMLElement).style;
-        const label = el.getAttribute("aria-label") || "";
-        // Horizontal slot is the --galaxy-x custom property; vertical is `top`.
-        return { label, x: style.getPropertyValue("--galaxy-x").trim(), top: style.top };
-      })
+    await page.locator(".galaxyHeaderNav__trigger").click();
+    const listbox = page.getByRole("listbox", { name: "Proposals and questions" });
+    await expect(listbox.getByRole("option", { selected: true })).toContainText(
+      catalog.items.find((p) => p.id === "bip54")!.title
     );
-    const withIds = slots.map((s) => ({ ...s, id: idByTitle.get(/^Travel to (.+?): /.exec(s.label)?.[1] || "") }));
-    expect(withIds.length).toBeGreaterThan(0);
-    expect(withIds.every((s) => s.id), JSON.stringify(withIds)).toBeTruthy();
-    // Active BIP54 must not appear among distant galaxies.
-    expect(withIds.some((s) => s.id === "bip54")).toBe(false);
-    let matched = 0;
-    for (const slot of withIds) {
-      const pose = CANONICAL_DISTANT_SLOTS[slot.id!];
-      if (!pose) continue;
-      matched += 1;
-      expect(slot.x, slot.id).toBe(`${pose.x}%`);
-      expect(slot.top, slot.id).toBe(`${pose.y}%`);
-    }
-    expect(matched).toBe(withIds.length);
-
-    // Travel: click the BIP110 galaxy by identity and land on its route.
+    // Travel: pick BIP110 by identity and land on its route.
     const bip110Title = catalog.items.find((p) => p.id === "bip110")!.title;
-    await page.locator(".distantGalaxy", { has: page.getByText(bip110Title, { exact: true }) }).click();
+    await listbox.getByRole("option").filter({ has: page.getByText(bip110Title, { exact: true }) }).click();
     await expect.poll(async () => new URL(page.url()).pathname, { timeout: 20_000 }).toBe("/bip/110");
   });
 
@@ -896,7 +876,7 @@ test.describe("11 — viewports + galaxy slots + travel + overflow", () => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.goto("/");
       await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
-      await page.waitForSelector(".distantGalaxy", { timeout: 30_000 }).catch(() => undefined);
+      await expect(page.locator(".galaxyHeaderNav__current")).toBeVisible({ timeout: 30_000 });
       const overflow = await page.evaluate(() => {
         const root = document.documentElement;
         const body = document.body;

@@ -317,7 +317,8 @@ async function expectPublicPhone(page: Page, width: number, label: string) {
   await expect(page.getByLabel(/^About this proposal: /)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "About these positions" })).toHaveCount(0);
   await expect(page.getByText("Size of avatars is proportional to number of followers.")).toBeVisible();
-  await expect(page.locator(".distantGalaxy").first()).toBeAttached();
+  // Background galaxy shortcuts were removed for everyone (owner, 2026-12-07).
+  await expect(page.locator(".distantGalaxy")).toHaveCount(0);
   // Base header at <=520: brand row above the controls row (three-row grid).
   if (width <= 520) {
     const brand = (await page.locator(".appHeader__brand").boundingBox())!;

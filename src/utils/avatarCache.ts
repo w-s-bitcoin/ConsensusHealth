@@ -26,8 +26,38 @@ const waitingKeys = new Set<string>();
 
 /**
  * Normalize avatar URL for deduping in-memory cache and stable browser cache keys.
+ *
+ * Called for every avatar on every canvas frame; parsing a URL each time is a
+ * measurable per-frame cost, so results are memoised per page URL (relative
+ * inputs resolve against it) in a bounded map. Memoisation proposed in
+ * contributor PR #2 (w-s-bitcoin).
  */
+const CANONICAL_CACHE_MAX = 6000;
+const canonicalCache = new Map<string, string>();
+let canonicalCacheBase = "";
+
 export function canonicalAvatarSrc(src: string): string {
+  const s = String(src ?? "").trim();
+  if (!s) return s;
+  const base = typeof window !== "undefined" ? window.location?.href || "" : "";
+  if (base !== canonicalCacheBase) {
+    canonicalCache.clear();
+    canonicalCacheBase = base;
+  }
+  const hit = canonicalCache.get(s);
+  if (hit !== undefined) return hit;
+  const out = canonicalAvatarSrcUncached(s);
+  if (canonicalCache.size >= CANONICAL_CACHE_MAX) canonicalCache.clear();
+  canonicalCache.set(s, out);
+  return out;
+}
+
+/** Test hook: current memo size (bounded by CANONICAL_CACHE_MAX). */
+export function canonicalAvatarSrcCacheSizeForTests(): number {
+  return canonicalCache.size;
+}
+
+export function canonicalAvatarSrcUncached(src: string): string {
   const s = String(src ?? "").trim();
   if (!s) return s;
   if (typeof window === "undefined" || !window.location?.href) {

@@ -16,7 +16,6 @@ import {
 } from "./proposalPresentation.js";
 import { haloColorForStance } from "../utils/haloAvatarAdmin.js";
 import { buildHistoryPanelView } from "../utils/avatarStanceHistoryPanel.js";
-import { distantLayout, CANONICAL_DISTANT_SLOTS } from "../utils/distantGalaxyLayout.js";
 
 const topic = FALLBACK_PROPOSALS.find((p) => p.id === "quantum-freeze")!;
 const bips = FALLBACK_PROPOSALS.filter((p) => p.bipNumber != null);
@@ -121,18 +120,6 @@ test("avatar history panel uses the proposal's labels", () => {
   if (view.kind === "timeline") assert.deepEqual(view.rows.map((r) => r.label), ["Never freeze", "Undecided"]);
   const legacy = buildHistoryPanelView(events, "against");
   if (legacy.kind === "timeline") assert.deepEqual(legacy.rows.map((r) => r.label), ["Against", "Neutral"]);
-});
-
-test("distant layout: topic has its own slot; the four BIP slots did not move", () => {
-  assert.deepEqual(CANONICAL_DISTANT_SLOTS.bip110, { x: 7, y: 17, scale: 0.72, rotate: -3.2 });
-  assert.deepEqual(CANONICAL_DISTANT_SLOTS.bip54, { x: 93, y: 17, scale: 0.68, rotate: 2.4 });
-  assert.deepEqual(CANONICAL_DISTANT_SLOTS.bip448, { x: 7, y: 36, scale: 0.7, rotate: 4.1 });
-  assert.deepEqual(CANONICAL_DISTANT_SLOTS.bip460, { x: 93, y: 36, scale: 0.66, rotate: -2.8 });
-  const t = distantLayout("quantum-freeze");
-  for (const id of ["bip110", "bip54", "bip448", "bip460"]) {
-    const b = distantLayout(id);
-    assert.ok(!(b.x === t.x && b.y === t.y), id);
-  }
 });
 
 test("white chip variant exists alongside the untouched grey chip", () => {

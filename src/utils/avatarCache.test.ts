@@ -141,3 +141,39 @@ test("failed avatar is not retried within failure TTL", () => {
     __resetAvatarCacheForTests();
   }
 });
+
+import { canonicalAvatarSrcCacheSizeForTests, canonicalAvatarSrcUncached } from "./avatarCache.js";
+
+test("memoised canonicalAvatarSrc equals the uncached result under different page URLs", () => {
+  const corpus = [
+    "/avatars/a.jpg?v=1",
+    "  /avatars/a.jpg#frag  ",
+    "avatars/rel.png",
+    "../up/x.png?q=1",
+    "https://pbs.twimg.com/profile_images/1/x_normal.jpg",
+    "/api/avatar-proxy?url=https%3A%2F%2Fpbs.twimg.com%2Fx.jpg",
+    "",
+    "   ",
+  ];
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  try {
+    for (const href of ["https://consensus.health/bip/54", "https://consensus.health/topic/quantum-freeze/x", undefined]) {
+      if (href) (globalThis as { window?: unknown }).window = { location: { href } };
+      else delete (globalThis as { window?: unknown }).window;
+      for (let round = 0; round < 2; round++) {
+        for (const s of corpus) assert.equal(canonicalAvatarSrc(s), canonicalAvatarSrcUncached(s), `${href} ${JSON.stringify(s)}`);
+      }
+    }
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test("canonicalAvatarSrc memo stays bounded", () => {
+  for (let i = 0; i < 6500; i++) canonicalAvatarSrc(`/avatars/u${i}.jpg`);
+  assert.ok(canonicalAvatarSrcCacheSizeForTests() <= 6000);
+  const size = canonicalAvatarSrcCacheSizeForTests();
+  for (let i = 0; i < 50; i++) canonicalAvatarSrc("/avatars/u6499.jpg");
+  assert.equal(canonicalAvatarSrcCacheSizeForTests(), size, "repeated calls do not grow it");
+});

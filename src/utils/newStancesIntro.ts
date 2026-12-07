@@ -412,17 +412,80 @@ export function introAvatarAriaLabel(handle: unknown, stance: StanceKey): string
   return `${name}, stance ${stanceLabel}`;
 }
 
-/** Responsive staged avatar size: clamp(42px, 3.2vw, 60px) capped by row fit. */
-export function computeStagingSidePx(count: number, view: StagingView): number {
-  const responsive = Math.round(Math.max(STAGING_MIN_SIDE_PX, Math.min(STAGING_MAX_SIDE_PX, view.cw * 0.032)));
-  if (count <= 0) return responsive;
-  const availW = Math.max(120, Math.min(INTRO_PANEL_MAX_WIDTH_PX, view.cw - 32) - INTRO_PANEL_PAD_X * 2);
-  const gap = STAGING_AVATAR_GAP_PX;
-  const byWidth = (availW - gap * Math.max(0, count - 1)) / Math.max(1, count);
-  return Math.max(STAGING_MIN_SIDE_PX, Math.min(responsive, Math.floor(byWidth)));
+type LandingNode = { x_user_id?: unknown; x: number; y: number; side: number };
+
+/**
+ * Re-read every unlanded item's landing target from the CURRENT scene, using
+ * the node's base (layout) position. All-or-nothing: if the scene is not the
+ * intro's own question, or any unlanded item's node is missing or has no finite
+ * position, nothing is changed and `false` is returned — the caller must then
+ * interrupt the intro (no flight starts, nothing unlanded becomes seen).
+ */
+export function refreshIntroLandingTargets<N extends LandingNode>(
+  items: IntroItem[],
+  nodes: readonly N[],
+  basePositionOf: (n: N) => { x: number; y: number },
+  sceneIsIntroQuestion: boolean
+): boolean {
+  if (!sceneIsIntroQuestion) return false;
+  const byXid = new Map<string, N>();
+  for (const n of nodes) {
+    const xid = String(n.x_user_id ?? "").trim();
+    if (xid) byXid.set(xid, n);
+  }
+  const updates: Array<[IntroItem, number, number, number]> = [];
+  for (const item of items) {
+    if (item.landed) continue;
+    const n = byXid.get(String(item.xUserId ?? "").trim());
+    if (!n) return false;
+    const base = basePositionOf(n);
+    if (!Number.isFinite(base.x) || !Number.isFinite(base.y) || !Number.isFinite(n.side)) return false;
+    updates.push([item, base.x, base.y, n.side]);
+  }
+  for (const [item, x, y, side] of updates) {
+    item.finalX = x;
+    item.finalY = y;
+    item.finalSide = side;
+  }
+  return true;
 }
 
-/** Compute a tight, centered top row directly under the heading. */
+/** Vertical gap between staging rows when the arrivals wrap. */
+export const STAGING_ROW_GAP_PX = 12;
+
+/**
+ * Staging grid for the "New since your last visit" avatars (wrapping adapted
+ * from contributor PR #3, w-s-bitcoin): one row when they all fit at no less
+ * than the minimum staged size, otherwise balanced rows (e.g. 9 → 3 × 3 on a
+ * 320 px phone) instead of shrinking everyone below a readable size.
+ * Responsive size: clamp(42px, 3.2vw, 60px), capped by the row fit.
+ */
+export function computeStagingGrid(
+  count: number,
+  view: StagingView
+): { side: number; perRow: number; rows: number } {
+  const responsive = Math.round(Math.max(STAGING_MIN_SIDE_PX, Math.min(STAGING_MAX_SIDE_PX, view.cw * 0.032)));
+  if (count <= 0) return { side: responsive, perRow: 0, rows: 0 };
+  const availW = Math.max(120, Math.min(INTRO_PANEL_MAX_WIDTH_PX, view.cw - 32) - INTRO_PANEL_PAD_X * 2);
+  const gap = STAGING_AVATAR_GAP_PX;
+  const sideFor = (perRow: number) => Math.floor((availW - gap * Math.max(0, perRow - 1)) / Math.max(1, perRow));
+  let perRow = count;
+  if (sideFor(count) < STAGING_MIN_SIDE_PX) {
+    const fit = Math.max(1, Math.floor((availW + gap) / (STAGING_MIN_SIDE_PX + gap)));
+    const rows = Math.ceil(count / fit);
+    perRow = Math.ceil(count / rows); // balance the rows
+  }
+  const rows = Math.ceil(count / perRow);
+  const side = Math.max(STAGING_MIN_SIDE_PX, Math.min(responsive, sideFor(perRow)));
+  return { side, perRow, rows };
+}
+
+/** Staged avatar size (kept for callers that only need the size). */
+export function computeStagingSidePx(count: number, view: StagingView): number {
+  return computeStagingGrid(count, view).side;
+}
+
+/** Centered staging rows directly under the heading (each row centered). */
 export function computeStagingLayouts(
   items: Array<{ xUserId: string; handle?: string }>,
   view: StagingView
@@ -431,16 +494,19 @@ export function computeStagingLayouts(
   const count = items.length;
   if (count === 0) return out;
 
-  const stagingSidePx = computeStagingSidePx(count, view);
+  const { side: stagingSidePx, perRow } = computeStagingGrid(count, view);
   const gap = STAGING_AVATAR_GAP_PX;
-  const totalW = count * stagingSidePx + Math.max(0, count - 1) * gap;
-  const rowStartX = (view.cw - totalW) / 2;
   const avatarTopY = INTRO_HEADING_TOP_PX + INTRO_HEADING_HEIGHT_PX + INTRO_HEADING_GAP_PX;
-  const avatarCenterY = avatarTopY + stagingSidePx / 2;
 
   items.forEach((item, i) => {
-    const sx = rowStartX + i * (stagingSidePx + gap) + stagingSidePx / 2;
-    out.set(item.xUserId, { sx, sy: avatarCenterY, stagingSidePx });
+    const row = Math.floor(i / perRow);
+    const inRow = Math.min(perRow, count - row * perRow);
+    const rowW = inRow * stagingSidePx + Math.max(0, inRow - 1) * gap;
+    const rowStartX = (view.cw - rowW) / 2;
+    const col = i - row * perRow;
+    const sx = rowStartX + col * (stagingSidePx + gap) + stagingSidePx / 2;
+    const sy = avatarTopY + row * (stagingSidePx + STAGING_ROW_GAP_PX) + stagingSidePx / 2;
+    out.set(item.xUserId, { sx, sy, stagingSidePx });
   });
   return out;
 }
@@ -460,8 +526,11 @@ export function computeStagingPanelBounds(
   view: StagingView
 ): StagingPanelBounds {
   const gap = STAGING_AVATAR_GAP_PX;
-  const totalW = count * stagingSidePx + Math.max(0, count - 1) * gap;
+  const { perRow, rows } = computeStagingGrid(count, view);
+  const cols = Math.max(1, Math.min(count, perRow || count));
+  const totalW = cols * stagingSidePx + Math.max(0, cols - 1) * gap;
   const avatarTopY = INTRO_HEADING_TOP_PX + INTRO_HEADING_HEIGHT_PX + INTRO_HEADING_GAP_PX;
+  const avatarsH = Math.max(1, rows) * stagingSidePx + Math.max(0, rows - 1) * STAGING_ROW_GAP_PX;
   const contentW = Math.max(totalW, introHeadingMinContentWidthPx());
   const w = Math.min(
     view.cw - 16,
@@ -472,7 +541,7 @@ export function computeStagingPanelBounds(
   const h =
     avatarTopY -
     y +
-    stagingSidePx +
+    avatarsH +
     INTRO_COUNTDOWN_HEIGHT_PX +
     6 +
     INTRO_PANEL_PAD_BOTTOM;

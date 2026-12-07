@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { forceCollide, forceManyBody, forceCenter, forceSimulation, forceX, forceY } from "d3-force";
 import {
   canonicalAvatarSrc,
@@ -71,6 +71,7 @@ import {
   getProposalById,
   isFinalProposal,
   isOngoingProposal,
+  listEnabledProposals,
   proposalGithubUrl,
   resolveLandingProposalId,
   statisticsActionLabel,
@@ -100,6 +101,10 @@ import {
   writeOverviewToLocation,
   writeProposalIdToLocation,
 } from "./utils/proposalNavigation";
+import { createNavEpoch } from "./utils/navIntent";
+import { createRosterPrefetch, loadRosterWithPrefetch } from "./utils/rosterPrefetch";
+import { clampIntoViewportDx, escapeMayDeselect, isTextControl, pickSearchEnterResult } from "./utils/headerMenus";
+import { easeOutCubic, interpolateCamera, isAtCamera, isBackgroundDoubleGesture, VIEW_RESET_MS } from "./utils/viewReset";
 import {
   listOverviewOngoingProposals,
   overviewHeading,
@@ -209,6 +214,7 @@ import {
   computeStagingLayouts,
   computeStagingPanelBounds,
   getIntroPhase,
+  refreshIntroLandingTargets,
   headingOpacityForPhase,
   panelFlightExitDurationMs,
   stagingPanelOpacityForPhase,
@@ -364,6 +370,9 @@ function resolveAvatarUrlForAccount(a, baseNoSlash, missingSrc) {
   if (remote) return canonicalAvatarSrc(maybeProxyAvatarUrl(remote));
   return canonicalAvatarSrc(missingSrc);
 }
+
+/** Stable empty option list for the avatar keyboard listbox while a question loads. */
+const EMPTY_AVATAR_OPTIONS = [];
 
 const STANCE = {
   AGAINST: "against",
@@ -1026,7 +1035,25 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
+  // The question a load error belongs to: an error is only ever shown for the
+  // question that failed, never under another title after a switch.
+  const [errProposalId, setErrProposalId] = useState(null);
   const [errRequestId, setErrRequestId] = useState("");
+  // True once any question (or the Overview) has rendered. After that, question
+  // switches keep the page shell (header, dropdown, Options, bottom controls)
+  // mounted and show loading / error / Retry inside the galaxy area instead of
+  // replacing the whole page.
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  // Optional roster prefetch on navigation intent (utils/rosterPrefetch): session-
+  // and write-generation owned, abortable, single use, bounded.
+  const rosterPrefetchRef = useRef(null);
+  if (!rosterPrefetchRef.current) {
+    rosterPrefetchRef.current = createRosterPrefetch({ loader: (id, signal) => loadAccounts(id, signal) });
+  }
+  /** A local roster write or forced reload: no older prefetched roster may be applied. */
+  function noteLocalRosterWrite() {
+    rosterPrefetchRef.current.bumpWrite();
+  }
   const [accounts, setAccounts] = useState([]);
   /** Question the loaded `accounts` belong to (set together with them). */
   const [accountsProposalId, setAccountsProposalId] = useState(""); // [{handle, followers_count, seed_follow_count, ...}]
@@ -1036,6 +1063,24 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchWrapRef = useRef(null);
   const searchInputRef = useRef(null);
+  const searchToggleRef = useRef(null);
+  const optionsMenuRef = useRef(null);
+  // The footer disclaimer keeps clear of the Statistics/Donate bar: its measured
+  // width is published as --ch-bottom-bar-w for the CSS (see .footerNote).
+  const bottomControlsRef = useRef(null);
+  useEffect(() => {
+    const el = bottomControlsRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const publish = () => {
+      const width = Math.ceil(el.getBoundingClientRect().width);
+      document.documentElement.style.setProperty("--ch-bottom-bar-w", `${width}px`);
+    };
+    publish();
+    const ro = new ResizeObserver(publish);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // Re-bind when the shell (and so the bar) mounts after the first load.
+  }, [hasLoadedOnce]);
   const [me, setMe] = useState(null);
   // Retired fork-name page: rewrite its URL to `/` and drop any stale browser-local
   // pending vote BEFORE any route state (or login return) is read.
@@ -1080,6 +1125,27 @@ export default function App() {
   const parallaxRafRef = useRef(0);
   const parallaxNearRef = useRef({ x: 0, y: 0 });
   const travelCleanupRef = useRef(null);
+  // One owner of "where are we going": every navigation intent takes a new epoch
+  // (utils/navIntent). A travel's queued frames and mid-travel route swap only
+  // act while their epoch is current, so back/forward, Overview, information
+  // pages and a newer pick always win over an in-flight travel.
+  const navEpochRef = useRef(null);
+  if (!navEpochRef.current) navEpochRef.current = createNavEpoch();
+  /** Stop an in-flight galaxy travel without letting it swap routes later. */
+  function cancelGalaxyTravel() {
+    const cleanup = travelCleanupRef.current;
+    travelCleanupRef.current = null;
+    if (cleanup) cleanup();
+  }
+  /** Begin a navigation intent that supersedes any travel in flight. */
+  function beginNavigationIntent() {
+    cancelGalaxyTravel();
+    // A view reset belongs to the scene we are leaving (galaxy, Overview or an
+    // information page opening/closing): stop it at the intent, not at the swap.
+    cancelViewReset();
+    lastPointerTapRef.current = null;
+    return navEpochRef.current.begin();
+  }
   const prefersGalaxyReducedMotion = usePrefersReducedMotion();
   const [proposalCatalog, setProposalCatalog] = useState(FALLBACK_PROPOSALS);
   const [proposalCatalogReady, setProposalCatalogReady] = useState(false);
@@ -1399,6 +1465,8 @@ export default function App() {
   }
 
   async function logout() {
+    // Identity is changing: no roster prefetched under this session may be used.
+    rosterPrefetchRef.current.bumpSession();
     try {
       await fetch(`${API_BASE}/auth/logout`, {
         method: "POST",
@@ -1408,6 +1476,10 @@ export default function App() {
       clearPendingNameTheForkVote();
       setMe(null);
       setEqualAvatarSizeEnabled(false);
+      // Settle to a known session state (normally signed out) instead of leaving
+      // `me` unknown: with the shell kept, an unknown session would hold every
+      // later question in "loading" because access is never ready again.
+      void loadMe();
     }
   }
 
@@ -1574,6 +1646,29 @@ export default function App() {
   activeProposalIdRef.current = activeProposalId;
   showOverviewRef.current = showOverview;
   accountsRef.current = accounts;
+
+  // Trusted identity changed (sign-in, sign-out, another account): every
+  // prefetched roster belongs to the previous session and is discarded.
+  const sessionIdentityKey = me === null ? null : me?.authenticated ? `u:${me?.x_user_id || ""}` : "anon";
+  useEffect(() => {
+    rosterPrefetchRef.current.bumpSession();
+  }, [sessionIdentityKey]);
+  // Unmount: abort and drop every prefetch this App owns (stored or consumed).
+  useEffect(() => () => rosterPrefetchRef.current?.dispose(), []);
+
+  /**
+   * Navigation intent (dropdown hover/focus, travel start): optionally prefetch
+   * that question's roster. Only enabled catalog questions (the server-scoped
+   * catalog for this session), never the active one, never on Save-Data.
+   */
+  function requestRosterPrefetch(id) {
+    const target = String(id || "").trim();
+    if (!target || !proposalAccessReady) return;
+    if (!showOverviewRef.current && target === activeProposalIdRef.current) return;
+    if (!listEnabledProposals(proposalCatalog).some((p) => p.id === target)) return;
+    if (typeof navigator !== "undefined" && navigator.connection?.saveData) return;
+    rosterPrefetchRef.current.prefetch(target);
+  }
   const meStanceToolbar = toolbarStanceMeta(meStance, activeProposal);
   const canChooseOwnStance =
     !showOverview &&
@@ -1631,6 +1726,8 @@ export default function App() {
   const openInfoPage = useCallback((page) => {
     const next = parseInfoPagePath(`/${page}`) || page;
     if (!next) return;
+    // An information page supersedes any travel in flight (resume = where we are).
+    beginNavigationIntent();
     const onLandingAlias =
       typeof window !== "undefined" && (window.location.pathname.replace(/\/+$/, "") || "/") === "/";
     resumeAfterInfoRef.current = showOverview
@@ -1656,9 +1753,11 @@ export default function App() {
     }
     setInfoPagePath(next);
     setProfileMenuOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- beginNavigationIntent only touches refs
   }, [activeProposalId, showOverview]);
 
   const closeInfoPage = useCallback(() => {
+    beginNavigationIntent();
     if (typeof window !== "undefined") {
       const resume = resumeAfterInfoRef.current;
       if (resume?.kind === "overview") {
@@ -1686,6 +1785,7 @@ export default function App() {
       stanceSuspendedForInfoRef.current = false;
       setStanceChoiceOpen(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- beginNavigationIntent only touches refs
   }, [activeProposalId, proposalCatalog]);
 
   const confirmDeleteAccount = useCallback(
@@ -1709,6 +1809,7 @@ export default function App() {
           return;
         }
         setMe({ authenticated: false });
+        noteLocalRosterWrite();
         setAccounts((prev) =>
           (Array.isArray(prev) ? prev : []).filter((row) => {
             const h = normalizeHandle(row?.handle);
@@ -1739,6 +1840,7 @@ export default function App() {
         } catch {
           /* hover helpers may not be ready on first paint */
         }
+        noteLocalRosterWrite();
         setDataReloadToken((n) => n + 1);
       } catch (e) {
         console.error("[ConsensusHealth] account deletion failed", {
@@ -2401,6 +2503,7 @@ export default function App() {
           : null,
       },
     }));
+    noteLocalRosterWrite();
     setAccounts((prev) =>
       prev.map((account) => {
         if (normalizeHandle(account?.handle) !== handleNorm) return account;
@@ -2495,6 +2598,7 @@ export default function App() {
         const targetHandleNorm = normalizeHandle(data?.handle || me?.handle);
         const next = normalizedStance(data?.stance || uiStance);
         setLabels((prev) => ({ ...prev, [targetHandleNorm]: next }));
+        noteLocalRosterWrite();
         setAccounts((prev) => {
           const exists = prev.some((account) => normalizeHandle(account?.handle) === targetHandleNorm);
           const updated = applyManualStanceUpdate(prev, targetHandleNorm, next);
@@ -2700,6 +2804,7 @@ export default function App() {
       // The server stores exactly the requested stance for proposalAtSubmit (and echoes it).
       const next = normalizedStance(data?.stance || manualEditChoice);
       setLabels((prev) => ({ ...prev, [targetHandleNorm]: next }));
+      noteLocalRosterWrite();
       setAccounts((prev) => {
         const exists = prev.some((account) => {
           const accountId = String(account?.x_user_id ?? "").trim();
@@ -2797,6 +2902,7 @@ export default function App() {
       const data = await res.json();
       const targetHandleNorm = normalizeHandle(data?.handle || manualEditTarget.handle);
       const targetXUserId = String(data?.x_user_id || manualEditTarget.x_user_id || "").trim();
+      noteLocalRosterWrite();
       setAccounts((prev) =>
         removeAccountFromList(prev, { handle: targetHandleNorm, x_user_id: targetXUserId })
       );
@@ -2851,42 +2957,92 @@ export default function App() {
     setManualEditError("");
   }, [manualEditMode]);
 
+  // Header menus (Options, search, profile): a pointer/touch outside closes them
+  // (pointerdown in capture also sees taps on the canvas, whose touch handlers
+  // cancel the compatibility mousedown); Escape closes the open one, returns focus
+  // to its own button and consumes the key (preventDefault), so it never also
+  // deselects an avatar.
   useEffect(() => {
-    if (!adminOptionsOpen) return;
-    const onDocMouseDown = (e) => {
+    if (!adminOptionsOpen) return undefined;
+    const onDocPointerDown = (e) => {
       const root = adminOptionsRef.current;
       if (!root) return;
       if (root.contains(e.target)) return;
       setAdminOptionsOpen(false);
     };
-    document.addEventListener("mousedown", onDocMouseDown);
-    return () => document.removeEventListener("mousedown", onDocMouseDown);
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setAdminOptionsOpen(false);
+      adminOptionsRef.current?.querySelector("button")?.focus?.();
+    };
+    document.addEventListener("pointerdown", onDocPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [adminOptionsOpen]);
+
+  // Keep the Options menu fully inside the viewport (it hangs from the Options
+  // button's right edge, which on phones can sit mid-screen): measure before
+  // paint and on resize, nudge horizontally, cap height. Adapted from contributor
+  // PR #3 (w-s-bitcoin).
+  useLayoutEffect(() => {
+    if (!adminOptionsOpen) return undefined;
+    const fit = () => {
+      const el = optionsMenuRef.current;
+      if (!el) return;
+      el.style.transform = "";
+      el.style.maxHeight = "";
+      const r = el.getBoundingClientRect();
+      const margin = 8;
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = document.documentElement.clientHeight || window.innerHeight;
+      const dx = clampIntoViewportDx(r.left, r.right, vw, margin);
+      if (dx) el.style.transform = `translateX(${Math.round(dx)}px)`;
+      // Short landscape phones: never run past the bottom edge; scroll instead.
+      if (r.bottom > vh - margin) el.style.maxHeight = `${Math.max(120, Math.floor(vh - margin - r.top))}px`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    window.addEventListener("orientationchange", fit);
+    return () => {
+      window.removeEventListener("resize", fit);
+      window.removeEventListener("orientationchange", fit);
+    };
+  }, [adminOptionsOpen]);
+
+  function closeSearch({ restoreFocus = false } = {}) {
+    setSearchOpen(false);
+    setSearch("");
+    setDropdownHoverHandle(null);
+    if (restoreFocus) queueMicrotask(() => searchToggleRef.current?.focus?.());
+  }
 
   useEffect(() => {
     if (!searchOpen) return undefined;
     const id = window.requestAnimationFrame(() => searchInputRef.current?.focus());
-    const onDocMouseDown = (e) => {
+    const onDocPointerDown = (e) => {
       const root = searchWrapRef.current;
       if (!root || root.contains(e.target)) return;
-      setSearchOpen(false);
-      setSearch("");
-      setDropdownHoverHandle(null);
+      closeSearch({ restoreFocus: false });
     };
     const onKeyDown = (e) => {
-      if (e.key !== "Escape") return;
-      setSearchOpen(false);
-      setSearch("");
-      setDropdownHoverHandle(null);
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      closeSearch({ restoreFocus: true });
     };
-    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("pointerdown", onDocPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
     return () => {
       window.cancelAnimationFrame(id);
-      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [searchOpen]);
+
+  // (Escape-to-deselect is registered below, after the hover/history state it consults.)
 
   useEffect(() => {
     if (!joinDateFilterActive) return;
@@ -2948,19 +3104,22 @@ export default function App() {
 
   useEffect(() => {
     if (!profileMenuOpen) return;
-    const onDocMouseDown = (e) => {
+    const onDocPointerDown = (e) => {
       const root = profileMenuRef.current;
       if (!root) return;
       if (root.contains(e.target)) return;
       setProfileMenuOpen(false);
     };
     const onKeyDown = (e) => {
-      if (e.key === "Escape") setProfileMenuOpen(false);
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setProfileMenuOpen(false);
+      profileMenuButtonRef.current?.focus?.();
     };
-    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("pointerdown", onDocPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [profileMenuOpen]);
@@ -3040,6 +3199,8 @@ export default function App() {
     if (showOverview) {
       setLoading(false);
       setErr("");
+      setErrProposalId(null);
+      setHasLoadedOnce(true);
       return undefined;
     }
     let dead = false;
@@ -3052,10 +3213,32 @@ export default function App() {
     if (proposalReloadAbortRef.current) proposalReloadAbortRef.current.abort();
     const controller = new AbortController();
     proposalReloadAbortRef.current = controller;
+    // Switching questions with the shell kept: drop the source question's roster
+    // and scene now. The render guards (awaitingQuestionData) already keep it off
+    // screen in the switch commit; this makes sure nothing of it is left to paint
+    // or select once they lift. Same-question reloads keep the current roster.
+    if (accountsProposalRef.current && accountsProposalRef.current !== proposalId) {
+      accountsProposalRef.current = "";
+      setAccounts([]);
+      setLabels({});
+      setSelectedHandle(null);
+      setHistoryPanel(null);
+      interruptFilterTransition();
+      if (simRef.current) {
+        simRef.current.stop();
+        simRef.current = null;
+      }
+      nodesRef.current = [];
+      prevFilterMembershipKeyRef.current = null;
+      forceClearHoverUi();
+      onNodeRosterRebuilt();
+      clearCanvasNow();
+    }
     (async () => {
       try {
         setLoading(true);
         setErr("");
+        setErrProposalId(null);
         setErrRequestId("");
         // Popup-blocked login fallback: on the FIRST load only, reuse the dataset
         // saved before a verified OAuth return — and only for this exact proposal
@@ -3068,18 +3251,34 @@ export default function App() {
           setAccountsProposalId(proposalId);
           setAccounts(restored.accounts.filter((r) => (r?.handle ?? "").toString().trim().length > 0));
           if (restored.selectedHandle) setSelectedHandle(restored.selectedHandle);
+          // A restored roster is a completed first load: keep the shell from now on.
+          setHasLoadedOnce(true);
           return;
         }
         const apiStarted = performance.now();
         perfMark("accounts-load-start");
-        const cleanedAccounts = await loadAccounts(proposalId, controller.signal);
-        if (dead || controller.signal.aborted) return;
-        const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
-        perfSetMs("lastApiMs", performance.now() - apiStarted);
-        accountsProposalRef.current = proposalId;
-        setAccountsProposalId(proposalId);
-        setAccounts(accountsFiltered);
-        setLabels({});
+        // Prefer a valid prefetched roster; otherwise load fresh. A payload that a
+        // local write or session change made obsolete is never applied: it is
+        // refetched, and if that keeps happening the load fails into the normal
+        // error + Retry rather than showing stale data (loadRosterWithPrefetch).
+        // `apply` runs synchronously in the same continuation as the generation
+        // check, so nothing can interleave between validation and setAccounts.
+        await loadRosterWithPrefetch(
+          rosterPrefetchRef.current,
+          proposalId,
+          loadAccounts,
+          controller.signal,
+          (cleanedAccounts) => {
+            if (dead || controller.signal.aborted) return;
+            const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
+            perfSetMs("lastApiMs", performance.now() - apiStarted);
+            accountsProposalRef.current = proposalId;
+            setAccountsProposalId(proposalId);
+            setAccounts(accountsFiltered);
+            setLabels({});
+            setHasLoadedOnce(true);
+          }
+        );
       } catch (e) {
         if (!dead && !controller.signal.aborted) {
           console.error("[ConsensusHealth] accounts load failed", {
@@ -3088,6 +3287,7 @@ export default function App() {
             requestId: e?.requestId || null,
           });
           setErr("unavailable");
+          setErrProposalId(proposalId);
           setErrRequestId(String(e?.requestId || "").trim());
         }
       } finally {
@@ -3098,10 +3298,17 @@ export default function App() {
       dead = true;
       controller.abort();
     };
+    // Scene helpers (interruptFilterTransition, forceClearHoverUi, onNodeRosterRebuilt,
+    // clearCanvasNow) only touch refs; re-running the load to track them would refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProposalId, adminGalaxiesEnabled, proposalAccessReady, proposalCatalog, dataReloadToken, showOverview]);
 
   useEffect(() => {
     function onPopState() {
+      // Back/forward always wins over an in-flight travel, whichever kind of page
+      // it lands on (information page, Overview or a galaxy): the travel's queued
+      // frames stop and its mid-travel swap can no longer push or switch routes.
+      beginNavigationIntent();
       const info = parseInfoPagePath(window.location.pathname);
       setInfoPagePath(info);
       if (info) return;
@@ -3116,28 +3323,39 @@ export default function App() {
       setShowOverview(false);
       const fromPath = readProposalIdFromLocation(proposalCatalog);
       const next = normalizeIncomingProposalId(fromPath, adminGalaxiesEnabled, proposalCatalog);
+      // Mirror travelToGalaxy: never carry an avatar selection across questions.
+      if (next !== activeProposalIdRef.current) setSelectedHandle(null);
       setActiveProposalId(next);
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
+    // beginNavigationIntent only touches refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminGalaxiesEnabled, proposalCatalog]);
 
   const goToOverview = useCallback(() => {
+    // A pick made during a travel wins: cancel the travel, then go.
+    beginNavigationIntent();
     if (showOverview) return;
-    if (galaxyTravelLockRef.current) return;
     setStanceChoiceOpen(false);
     setShowStatsModal(false);
     setSelectedHandle(null);
     setShowOverview(true);
     writeOverviewToLocation(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- beginNavigationIntent only touches refs
   }, [showOverview]);
 
   const travelToGalaxy = useCallback((nextId) => {
     if (!adminGalaxiesEnabled && !showOverview) return;
     const target = normalizeIncomingProposalId(nextId, true, proposalCatalog);
+    // Latest pick wins: a travel already in flight is cancelled (before its
+    // mid-travel swap it has written nothing), then we go to the new target. A
+    // pick of the question already shown just ends the travel there.
+    const epoch = beginNavigationIntent();
     if (!showOverview && target === activeProposalId) return;
-    if (galaxyTravelLockRef.current) return;
     galaxyTravelLockRef.current = true;
+    // Start the destination's roster now rather than at the mid-travel swap.
+    requestRosterPrefetch(target);
     const from = showOverview ? null : activeProposalId;
     const duration = prefersGalaxyReducedMotion ? 280 : 700;
     const t0 = performance.now();
@@ -3145,6 +3363,10 @@ export default function App() {
     let midSwapped = false;
     let rafId = 0;
     const tick = (now) => {
+      rafId = 0;
+      // A newer intent (back/forward, Overview, info page, another pick) owns the
+      // route now: a frame that was already queued must not act.
+      if (!navEpochRef.current.isCurrent(epoch)) return;
       const p = Math.min(1, (now - t0) / duration);
       setGalaxyTravel({ from, to: target, progress: p });
       if (!midSwapped && p >= 0.45) {
@@ -3157,22 +3379,23 @@ export default function App() {
       if (p < 1) {
         rafId = requestAnimationFrame(tick);
       } else {
+        travelCleanupRef.current = null;
         setGalaxyTravel(null);
         galaxyTravelLockRef.current = false;
       }
     };
     rafId = requestAnimationFrame(tick);
-    // Ensure lock releases if component unmounts mid-travel.
+    // Cancellation (newer intent or unmount): stop frames and release the lock.
     travelCleanupRef.current = () => {
       if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
       galaxyTravelLockRef.current = false;
       setGalaxyTravel(null);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- beginNavigationIntent only touches refs
   }, [activeProposalId, adminGalaxiesEnabled, prefersGalaxyReducedMotion, proposalCatalog, showOverview]);
 
-  useEffect(() => () => {
-    if (travelCleanupRef.current) travelCleanupRef.current();
-  }, []);
+  useEffect(() => () => cancelGalaxyTravel(), []);
 
   // Defer the mentions CSV (462 KB) + PapaParse: it is only needed to show a
   // selected user's tweets, not for first paint. Dynamically import PapaParse so
@@ -3386,6 +3609,8 @@ export default function App() {
   const searchDropdownResults = useMemo(() => {
     const q = normalizeHandleToken(search);
     if (!q) return [];
+    // Results only ever come from the active question's own roster.
+    if (accountsProposalId !== activeProposalId) return [];
     const out = [];
     for (const a of visibleAccounts) {
       const hasMatch = normalizeHandleToken(a.handle).includes(q);
@@ -3399,7 +3624,7 @@ export default function App() {
       }
     }
     return out;
-  }, [visibleAccounts, search, tweetCountByHandle, labels]);
+  }, [visibleAccounts, search, tweetCountByHandle, labels, accountsProposalId, activeProposalId]);
 
   // Preload avatars once accounts are available. Priority 1: missing placeholder +
   // largest accounts (likely initially visible). Priority 2: the rest. Bounded
@@ -3516,6 +3741,13 @@ export default function App() {
   // Always-latest tap handler so once-mounted native touch listeners can open the
   // correct popup (and honor manual-edit mode) without stale closures.
   const selectAtPointRef = useRef(null);
+  // View reset (double-click / double-tap on empty background). One owned
+  // animation: every start or cancel takes a new epoch, so a frame queued before
+  // a cancel can never move the camera afterwards.
+  const viewResetRef = useRef({ rafId: 0, epoch: 0 });
+  const lastPointerTapRef = useRef(null);
+  const mouseDraggedRef = useRef(false);
+  const tapAtPointRef = useRef(null);
   // Admin-only selection highlight FX state (enlarge selected + push neighbors).
   const selectionFxRef = useRef({
     handle: null,
@@ -3561,6 +3793,62 @@ export default function App() {
   const historyTargetKeyRef = useRef(null);
   const historyPanelHoveredRef = useRef(false);
   const [historyPanel, setHistoryPanel] = useState(null);
+
+  // Escape deselects the selected avatar only when nothing else owns the key:
+  // dialogs, menus, the question info / dropdown, search, the hover/history card
+  // and text controls handle (and consume) Escape first. Registered on window
+  // (after document-level owners) AND checked against open state, so the outcome
+  // never depends on listener order.
+  useEffect(() => {
+    if (!selectedHandle) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      const domOwner =
+        typeof document !== "undefined" &&
+        Boolean(
+          document.querySelector(
+            'details.galaxyHeaderNav__topicInfo[open], .galaxyHeaderNav__trigger[aria-expanded="true"], [role="dialog"], [aria-modal="true"]'
+          )
+        );
+      const mayDeselect = escapeMayDeselect({
+        defaultPrevented: e.defaultPrevented,
+        targetIsTextControl: isTextControl(e.target),
+        ownersOpen: [
+          domOwner,
+          searchOpen,
+          adminOptionsOpen,
+          profileMenuOpen,
+          stanceChoiceOpen,
+          showStatsModal,
+          showDonateModal,
+          haloAvatarOpen,
+          deleteAccountOpen,
+          Boolean(infoPagePath),
+          Boolean(manualUserPickerFor),
+          Boolean(historyPanel),
+          Boolean(hoverRef.current),
+        ],
+      });
+      if (!mayDeselect) return;
+      e.preventDefault();
+      setSelectedHandle(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    selectedHandle,
+    searchOpen,
+    adminOptionsOpen,
+    profileMenuOpen,
+    stanceChoiceOpen,
+    showStatsModal,
+    showDonateModal,
+    haloAvatarOpen,
+    deleteAccountOpen,
+    infoPagePath,
+    manualUserPickerFor,
+    historyPanel,
+  ]);
   const avatarWarnedHandlesRef = useRef(new Set());
   const avatarHookedRef = useRef(new WeakSet());
   const stanceZoneCacheRef = useRef(new Map());
@@ -3716,6 +4004,14 @@ export default function App() {
 
   // Never leave a selection animation frame scheduled after unmount.
   useEffect(() => () => cancelSelectionFxFrame(), []);
+
+  // A view reset never outlives what it was resetting: selection changes
+  // (mouse, touch or keyboard), question/Overview changes, resizes and unmount
+  // cancel it (the camera stays where the last applied frame left it).
+  useEffect(() => {
+    cancelViewReset();
+  }, [selectedHandle, activeProposalId, showOverview, w, h]);
+  useEffect(() => () => cancelViewReset(), []);
 
   useEffect(() => {
     // Avoid fighting the playback/settle animations for node positions.
@@ -4237,6 +4533,25 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labels]);
+
+  // The canvas stays mounted across question switches: before the browser paints
+  // the switch commit, wipe the previous question's pixels so they never show
+  // under the new title (draw() also refuses to paint an unowned scene).
+  useLayoutEffect(() => {
+    if (sceneOwnedByActiveQuestion()) return;
+    clearCanvasNow();
+    // Every other source-owned overlay goes before paint too: the new-stances
+    // intro (flight DOM, staging panel, heading, aria labels, intro canvas) and
+    // the imperative hover tooltip / history card. Landed arrivals stay seen,
+    // the rest stay unseen (interruptNewStancesIntro).
+    const intro = newStancesIntroRef.current;
+    if (intro.active && (showOverview || intro.proposalId !== activeProposalId)) interruptNewStancesIntro();
+    const introCanvas = introCanvasRef.current;
+    const ictx = introCanvas?.getContext?.("2d");
+    if (introCanvas && ictx) clearCanvasBitmap(ictx, introCanvas);
+    forceClearHoverUi();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- helpers only touch refs / reset state
+  }, [activeProposalId, showOverview]);
 
   // Leaving a galaxy (another question or the overview) cancels its pending fetch
   // and interrupts its running intro without marking anything seen.
@@ -4945,6 +5260,9 @@ export default function App() {
     // A running intro targets the previous layout's positions: interrupt it (landed
     // avatars stay seen, the rest stay unseen and can animate on the new layout).
     if (newStancesIntroRef.current.active) interruptNewStancesIntro();
+    // A view reset targets the previous layout's camera: stop it.
+    cancelViewReset();
+    lastPointerTapRef.current = null;
     nodesProposalRef.current = accountsProposalRef.current;
     frozenFitRef.current = null;
     badgeHitsRef.current = [];
@@ -5037,6 +5355,13 @@ export default function App() {
     end: endCameraInteraction,
     scheduleDraw,
     invalidatePanLayer,
+    // Stops a running reset animation only; a valid first tap is kept so the
+    // second tap of a double tap can still complete the gesture.
+    cancelViewReset,
+    /** Pinch / drag / navigation: the next tap cannot be half of a double tap. */
+    clearTapHistory: () => {
+      lastPointerTapRef.current = null;
+    },
   };
 
   function resolveDrawAvatarUrl(n) {
@@ -5194,6 +5519,24 @@ export default function App() {
     const intro = newStancesIntroRef.current;
     const layer = introFlightLayerRef.current;
     if (!layer || intro.flightDomActive) return;
+
+    // Targets were captured when the intro started (several seconds earlier).
+    // Land on each avatar's CURRENT layout spot in this question's scene: the
+    // base position, never a spot a selection is temporarily pushing it to
+    // (idea from contributor PR #3, w-s-bitcoin). If the scene is not the
+    // intro's question or any target has gone, no flight starts: the intro is
+    // interrupted (landed items stay seen, the rest stay unseen for later).
+    const tr = selectionFxRef.current.tr;
+    const targetsOk = refreshIntroLandingTargets(
+      intro.items,
+      nodesRef.current || [],
+      (n) => (tr ? tr.basePositionOf(n) : { x: n.x, y: n.y }),
+      sceneOwnedByActiveQuestion() && nodesProposalRef.current === intro.proposalId
+    );
+    if (!targetsOk) {
+      interruptNewStancesIntro();
+      return;
+    }
 
     intro.waapiHandles = [];
     layer.replaceChildren();
@@ -5542,6 +5885,8 @@ export default function App() {
     if (motionDebug.enabled && typeof console !== "undefined" && console.info) {
       console.info("[newStances motion] reduced-motion preference:", readReducedMotionPreference());
     }
+    // The intro freezes the graph at the current camera: stop any view reset first.
+    cancelViewReset();
     intro.active = true;
     intro.startedAt = performance.now();
     intro.lastPhase = "fade-in";
@@ -6664,6 +7009,7 @@ export default function App() {
   void prefersFilterReducedMotion;
 
   function beginHistoryPlayback() {
+    cancelViewReset();
     const pb = historyPlaybackRef.current;
     if (pb.rafId) cancelAnimationFrame(pb.rafId);
     pb.rafId = 0;
@@ -6709,6 +7055,13 @@ export default function App() {
     return Boolean(activeProposalIdRef.current) && nodesProposalRef.current === activeProposalIdRef.current;
   }
 
+  /** Wipe the main canvas bitmap now (the shell, and so the canvas, stays mounted across switches). */
+  function clearCanvasNow() {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext?.("2d");
+    if (canvas && ctx) clearCanvasBitmap(ctx, canvas);
+  }
+
   function hitTest(mx, my) {
     // A previous question's nodes are never interactive under another question.
     if (!sceneOwnedByActiveQuestion()) return null;
@@ -6744,8 +7097,70 @@ export default function App() {
     return null;
   }
 
+  function cancelViewReset() {
+    const vr = viewResetRef.current;
+    vr.epoch += 1;
+    if (vr.rafId) cancelAnimationFrame(vr.rafId);
+    vr.rafId = 0;
+  }
+
+  /** Ease the camera back to the default fit (zoom 1, no pan); reduced motion jumps. */
+  function resetViewToDefault() {
+    cancelViewReset();
+    const from = { ...camRef.current };
+    const target = defaultUserCamera();
+    if (isAtCamera(from, target)) return;
+    const vr = viewResetRef.current;
+    const epoch = vr.epoch;
+    const finish = () => {
+      if (vr.epoch !== epoch) return;
+      vr.rafId = 0;
+      camRef.current = target;
+      invalidatePanLayer();
+      drawRef.current?.();
+    };
+    if (prefersGalaxyReducedMotion) {
+      finish();
+      return;
+    }
+    hoverRef.current = null;
+    forceClearHoverUi();
+    const t0 = performance.now();
+    const step = (now) => {
+      if (vr.epoch !== epoch) return;
+      const t = Math.min(1, (now - t0) / VIEW_RESET_MS);
+      if (t >= 1) {
+        finish();
+        return;
+      }
+      camRef.current = { ...camRef.current, ...interpolateCamera(from, target, easeOutCubic(t)) };
+      invalidatePanLayer();
+      drawRef.current?.();
+      vr.rafId = requestAnimationFrame(step);
+    };
+    vr.rafId = requestAnimationFrame(step);
+  }
+
+  /**
+   * Record a click/tap on the canvas; a second one on empty background, close in
+   * time and space and not part of a drag, resets the view.
+   */
+  function noteCanvasTap(mx, my, dragged) {
+    const tap = { t: performance.now(), x: mx, y: my, background: !hitTest(mx, my), dragged: Boolean(dragged) };
+    const prev = lastPointerTapRef.current;
+    if (isBackgroundDoubleGesture(prev, tap)) {
+      lastPointerTapRef.current = null;
+      resetViewToDefault();
+      return;
+    }
+    lastPointerTapRef.current = tap;
+  }
+  tapAtPointRef.current = noteCanvasTap;
+
   function onMouseDown(e) {
     if (e.button !== 0) return;
+    cancelViewReset();
+    mouseDraggedRef.current = false;
     isPanningRef.current = true;
     panStartRef.current = {
       x: e.clientX,
@@ -6768,6 +7183,8 @@ export default function App() {
 
   function onWheel(e) {
     e.preventDefault();
+    cancelViewReset();
+    lastPointerTapRef.current = null;
     // Zoom invalidates the pan-layer blit (scaleMul changes).
     invalidatePanLayer();
     const rect = canvasRectRef.current || e.currentTarget.getBoundingClientRect();
@@ -6793,6 +7210,7 @@ export default function App() {
       const dx = e.clientX - panStartRef.current.x;
       const dy = e.clientY - panStartRef.current.y;
       if (!cameraInteractingRef.current && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+        mouseDraggedRef.current = true;
         beginCameraInteraction();
       }
       camRef.current = {
@@ -6897,6 +7315,8 @@ export default function App() {
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
+    // Classify before selecting (selection may grow/move avatars).
+    noteCanvasTap(mx, my, mouseDraggedRef.current);
     selectAtCanvasPoint(mx, my);
   }
 
@@ -6944,6 +7364,8 @@ export default function App() {
 
     function onTouchStart(e) {
       e.preventDefault();
+      cameraInteractApiRef.current.cancelViewReset?.();
+      if (e.touches.length >= 2) cameraInteractApiRef.current.clearTapHistory?.();
       st.moved = false;
       beginGesture(e.touches);
       if (e.touches.length >= 2) {
@@ -7005,8 +7427,13 @@ export default function App() {
           const rect = canvasRectRef.current || canvas.getBoundingClientRect();
           const mx = t.clientX - rect.left;
           const my = t.clientY - rect.top;
+          // Classify before selecting (selection may grow/move avatars).
+          if (tapAtPointRef.current) tapAtPointRef.current(mx, my, false);
           if (selectAtPointRef.current) selectAtPointRef.current(mx, my);
         }
+      } else if (e.touches.length === 0) {
+        // A pan or pinch is never half of a double tap.
+        cameraInteractApiRef.current.clearTapHistory?.();
       }
       if (e.touches.length > 0) {
         // Fingers remain (e.g. lifting one of two) — re-init with what's left and
@@ -7051,9 +7478,22 @@ export default function App() {
   // Synchronous, same-commit guard: the moment the question changes, the previous
   // question's canvas bitmap, selected card and details are not rendered under the
   // new header (effects that reset them run only after paint).
-  const awaitingQuestionData = !showOverview && !err && accountsProposalId !== activeProposalId;
+  // A load error is shown only for the question it belongs to.
+  const questionErr = !showOverview && err && errProposalId === activeProposalId ? err : "";
+  const awaitingQuestionData = !showOverview && !questionErr && accountsProposalId !== activeProposalId;
+  const retryQuestionLoad = () => {
+    noteLocalRosterWrite();
+    setErr("");
+    setErrProposalId(null);
+    setErrRequestId("");
+    setLoading(true);
+    setDataReloadToken((n) => n + 1);
+  };
 
-  if (loading || awaitingQuestionData) {
+  // Full-page loading and error screens are for the very first load only. Later
+  // question changes keep the shell mounted with a destination-scoped status in
+  // the galaxy area (see galaxyStatus below).
+  if ((loading || awaitingQuestionData) && !hasLoadedOnce) {
     return (
       <div style={styles.page}>
         <div style={styles.header}>
@@ -7065,7 +7505,25 @@ export default function App() {
     );
   }
 
-  if (err) {
+  const loadErrorBody = (
+    <>
+      <div style={{ fontWeight: 700, marginBottom: 8 }}>Consensus Health is having trouble loading</div>
+      <div style={{ whiteSpace: "pre-wrap", marginBottom: 10 }}>
+        The community map or readiness check failed. This is usually temporary — try again in a
+        moment.
+      </div>
+      {errRequestId ? (
+        <div style={{ whiteSpace: "pre-wrap", opacity: 0.75, marginBottom: 12, fontSize: 12 }}>
+          Reference: {errRequestId}
+        </div>
+      ) : null}
+      <button type="button" className="toolbarBtn" onClick={retryQuestionLoad}>
+        Retry
+      </button>
+    </>
+  );
+
+  if (questionErr && !hasLoadedOnce) {
     return (
       <div style={styles.page}>
         <div style={styles.header}>
@@ -7073,33 +7531,25 @@ export default function App() {
           <div style={styles.sub}>Temporarily unavailable</div>
         </div>
         <div style={styles.errBox} role="alert">
-          <div style={{ fontWeight: 700, marginBottom: 8 }}>Consensus Health is having trouble loading</div>
-          <div style={{ whiteSpace: "pre-wrap", marginBottom: 10 }}>
-            The community map or readiness check failed. This is usually temporary — try again in a
-            moment.
-          </div>
-          {errRequestId ? (
-            <div style={{ whiteSpace: "pre-wrap", opacity: 0.75, marginBottom: 12, fontSize: 12 }}>
-              Reference: {errRequestId}
-            </div>
-          ) : null}
-          <button
-            type="button"
-            className="toolbarBtn"
-            onClick={() => {
-              setErr("");
-              setErrRequestId("");
-              setLoading(true);
-              setDataReloadToken((n) => n + 1);
-            }}
-          >
-            Retry
-          </button>
+          {loadErrorBody}
         </div>
         {infoPagesOverlay}
       </div>
     );
   }
+
+  // In-shell status for the active question only (after the first load).
+  const galaxyStatus = showOverview ? null : questionErr ? (
+    <div className="galaxyLoadState galaxyLoadState--error" style={{ ...styles.errBox, margin: 0 }} role="alert">
+      {loadErrorBody}
+    </div>
+  ) : !galaxyTravel && (awaitingQuestionData || (loading && accounts.length === 0)) ? (
+    <div className="galaxyLoadState" role="status" data-testid="galaxy-loading">
+      <span className="galaxyLoadState__spinner" aria-hidden="true" />
+      Loading {activeProposal?.shortName || "galaxy"}…
+    </div>
+  ) : null;
+  const questionDataHidden = awaitingQuestionData || Boolean(questionErr);
 
   return (
     <div
@@ -7131,8 +7581,6 @@ export default function App() {
                 const { x, y } = parallaxNearRef.current;
                 root.style.setProperty("--gx-par-nx", `${x.toFixed(2)}px`);
                 root.style.setProperty("--gx-par-ny", `${y.toFixed(2)}px`);
-                root.style.setProperty("--gx-par-fx", `${(x * 0.35).toFixed(2)}px`);
-                root.style.setProperty("--gx-par-fy", `${(y * 0.35).toFixed(2)}px`);
               });
             }
           : undefined
@@ -7145,51 +7593,28 @@ export default function App() {
           className={`appHeader__search${searchOpen ? " is-open" : ""}`}
           style={styles.searchWrap}
         >
-          {searchOpen ? (
-            <>
-              <input
-                ref={searchInputRef}
-                className="appInput appHeader__searchInput"
-                style={styles.search}
-                placeholder="Search @handle..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search @handle"
-              />
-              {search.trim() !== "" && searchDropdownResults.length > 0 && (
-                <div style={styles.searchDropdown}>
-                  {searchDropdownResults.map((handle) => (
-                    <button
-                      key={handle}
-                      type="button"
-                      style={{
-                        ...styles.searchDropdownItem,
-                        background: dropdownHoverHandle === handle ? "rgba(255,255,255,0.1)" : undefined,
-                      }}
-                      onClick={() => {
-                        setSelectedHandle(handle);
-                        setSearch("");
-                        setSearchOpen(false);
-                        setDropdownHoverHandle(null);
-                      }}
-                      onMouseEnter={() => setDropdownHoverHandle(handle)}
-                      onMouseLeave={() => setDropdownHoverHandle(null)}
-                    >
-                      @{handle}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : (
-            <button
-              type="button"
-              className="searchToggleBtn"
-              onClick={() => setSearchOpen(true)}
-              title="Search @handle"
-              aria-label="Search @handle"
-              aria-expanded={false}
-            >
+          {/* The toggle stays in place while search is open and becomes its close
+              control (idea from contributor PR #3, w-s-bitcoin). */}
+          <button
+            ref={searchToggleRef}
+            type="button"
+            className="searchToggleBtn"
+            onClick={() => (searchOpen ? closeSearch({ restoreFocus: true }) : setSearchOpen(true))}
+            title={searchOpen ? "Close search" : "Search @handle"}
+            aria-label={searchOpen ? "Close search" : "Search @handle"}
+            aria-expanded={searchOpen}
+          >
+            {searchOpen ? (
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  d="M6 6l12 12M18 6 6 18"
+                />
+              </svg>
+            ) : (
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path
                   fill="none"
@@ -7200,8 +7625,65 @@ export default function App() {
                   d="m21 21-4.3-4.3M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"
                 />
               </svg>
-            </button>
-          )}
+            )}
+          </button>
+          {searchOpen ? (
+            <>
+              <input
+                ref={searchInputRef}
+                className="appInput appHeader__searchInput"
+                style={styles.search}
+                placeholder="Search @handle..."
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setDropdownHoverHandle(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  // Enter selects only a result in the CURRENT list: the hovered one
+                  // if it is still listed, else the first. Nothing while loading.
+                  const pick = pickSearchEnterResult(dropdownHoverHandle, searchDropdownResults);
+                  if (!pick) return;
+                  e.preventDefault();
+                  setSelectedHandle(pick);
+                  closeSearch({ restoreFocus: false });
+                }}
+                aria-label="Search @handle"
+              />
+              {search.trim() !== "" && searchDropdownResults.length === 0 && (
+                <div style={styles.searchDropdown} className="appHeader__searchDropdown" role="status">
+                  <div style={{ ...styles.searchDropdownItem, cursor: "default", opacity: 0.66 }}>
+                    {awaitingQuestionData
+                      ? "Loading…"
+                      : `No matching @handle in ${activeProposal?.shortName || "this galaxy"}`}
+                  </div>
+                </div>
+              )}
+              {search.trim() !== "" && searchDropdownResults.length > 0 && (
+                <div style={styles.searchDropdown} className="appHeader__searchDropdown">
+                  {searchDropdownResults.map((handle) => (
+                    <button
+                      key={handle}
+                      type="button"
+                      style={{
+                        ...styles.searchDropdownItem,
+                        background: dropdownHoverHandle === handle ? "rgba(255,255,255,0.1)" : undefined,
+                      }}
+                      onClick={() => {
+                        setSelectedHandle(handle);
+                        closeSearch({ restoreFocus: false });
+                      }}
+                      onMouseEnter={() => setDropdownHoverHandle(handle)}
+                      onMouseLeave={() => setDropdownHoverHandle(null)}
+                    >
+                      @{handle}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : null}
         </div>
         <div className="appHeader__center" style={styles.headerCenter}>
           {showOverview ? (
@@ -7217,13 +7699,15 @@ export default function App() {
                 slot="header"
                 proposalId={activeProposalId}
                 catalog={proposalCatalog}
-                disabled={Boolean(galaxyTravel)}
+                // Stays usable during a travel: the latest pick wins (navIntent).
+                disabled={false}
                 onNavigate={travelToGalaxy}
+                onPrefetch={requestRosterPrefetch}
                 onOverview={goToOverview}
               />
             </Suspense>
           ) : null}
-          {!showOverview && selectedHandle ? (
+          {!showOverview && selectedHandle && !questionDataHidden ? (
             <div
               className={`selectedUserCard${selectedHeaderExplanation ? " selectedUserCard--withExplanation" : ""}`}
               role="status"
@@ -7299,7 +7783,7 @@ export default function App() {
               Options
             </button>
             {adminOptionsOpen && (
-              <div style={styles.optionsMenu}>
+              <div ref={optionsMenuRef} style={styles.optionsMenu}>
                 {!showOverview ? (
                   <label style={styles.optionsItem}>
                     <input
@@ -7641,7 +8125,6 @@ export default function App() {
                     travel={galaxyTravel}
                     fromProposal={getProposalById(galaxyTravel?.from, proposalCatalog)}
                     toProposal={getProposalById(galaxyTravel?.to, proposalCatalog)}
-                    showDistantGalaxies={false}
                   />
                 </Suspense>
               ) : null}
@@ -7663,23 +8146,26 @@ export default function App() {
                   ...styles.canvas,
                   touchAction: "none",
                   cursor: manualEditMode && isPrivilegedEditor ? "crosshair" : "default",
-                  pointerEvents: historyPlaybackPlaying ? "none" : "auto",
+                  pointerEvents: historyPlaybackPlaying || questionDataHidden ? "none" : "auto",
+                  // Same-commit guard: never show the source question's bitmap.
+                  visibility: awaitingQuestionData ? "hidden" : undefined,
                 }}
               />
+              {galaxyStatus}
               <AvatarKeyboardNav
                 label={`Avatars in ${activeProposal?.shortName || "this galaxy"}`}
-                options={avatarKeyboardOptions}
+                options={questionDataHidden ? EMPTY_AVATAR_OPTIONS : avatarKeyboardOptions}
                 selectedKey={selectedHandle ? normalizeHandle(selectedHandle) : null}
                 onActivate={activateAvatarFromKeyboard}
                 onActiveChange={onAvatarKeyboardActiveChange}
                 hintRef={kbHintRef}
               />
-              {joinDateFilterActive && filterBaseAccounts.length === 0 ? (
+              {!questionDataHidden && joinDateFilterActive && filterBaseAccounts.length === 0 ? (
                 <div className="joinDateEmptyMsg" role="status">
                   No accounts joined X in this range.
                 </div>
               ) : null}
-              {!loading && explanationsOnly && filterBaseAccounts.length > 0 && visibleAccounts.length === 0 ? (
+              {!loading && !questionDataHidden && explanationsOnly && filterBaseAccounts.length > 0 && visibleAccounts.length === 0 ? (
                 <div className="galaxyEmptyState" role="status" data-testid="explanations-empty">
                   <div className="galaxyEmptyState__title">No stance explanations yet</div>
                   <div className="galaxyEmptyState__msg">
@@ -7691,6 +8177,7 @@ export default function App() {
                 </div>
               ) : null}
               {!loading &&
+              !questionDataHidden &&
               !joinDateFilterActive &&
               filterBaseAccounts.length === 0 &&
               activeProposalId !== DEFAULT_PROPOSAL_ID ? (
@@ -7715,7 +8202,6 @@ export default function App() {
                     travel={galaxyTravel}
                     fromProposal={getProposalById(galaxyTravel?.from, proposalCatalog)}
                     toProposal={getProposalById(galaxyTravel?.to, proposalCatalog)}
-                    showDistantGalaxies={!equalAvatarSizeEnabled}
                   />
                 </Suspense>
               ) : null}
@@ -7751,7 +8237,7 @@ export default function App() {
               {newStancesUi.debugMotion && (
                 <div ref={introMotionDebugRef} className="newStancesMotionDebug" aria-hidden="true" />
               )}
-              <div ref={tooltipRef} style={{ ...styles.tooltip, display: "none" }}>
+              <div ref={tooltipRef} data-hover-tooltip="" style={{ ...styles.tooltip, display: "none" }}>
                 <div ref={tooltipHandleRef} style={{ fontWeight: 700 }} />
                 <div ref={tooltipSelfRef} style={styles.tooltipSelf}>You</div>
                 <div ref={tooltipFollowersRef} style={{ opacity: 0.9 }} />
@@ -7762,7 +8248,7 @@ export default function App() {
                 </div>
                 <div ref={tooltipExplanationRef} style={styles.tooltipExplanation} />
               </div>
-              {historyPanel && canViewAvatarStanceHistory ? (
+              {historyPanel && canViewAvatarStanceHistory && !questionDataHidden ? (
                 <div
                   className={`avatarHistoryCard${historyPanel.loading || historyPanel.view ? " is-open" : ""}`}
                   style={{ left: historyPanel.left, top: historyPanel.top, width: historyPanel.width }}
@@ -7805,6 +8291,8 @@ export default function App() {
                 </div>
               ) : null}
             </>
+          ) : questionDataHidden ? (
+            galaxyStatus
           ) : stanceListLayout ? (
             <div
               style={{
@@ -7905,7 +8393,7 @@ export default function App() {
           ) : null}
         </div>
       </div>
-      {!showOverview ? <div style={styles.footerNote}>
+      {!showOverview ? <div className="footerNote" style={styles.footerNote}>
         <div style={styles.footerNoteLine}>
           <span>
             {isFinalProposal(activeProposal)
@@ -7927,7 +8415,7 @@ export default function App() {
           <div>Size of avatars is proportional to number of followers.</div>
         )}
       </div> : null}
-      <div style={styles.bottomControls}>
+      <div ref={bottomControlsRef} style={styles.bottomControls}>
         {!showOverview ? (
           <>
             <button type="button" className="toolbarBtn" onClick={openStatsModal}>
@@ -8573,6 +9061,7 @@ const styles = {
     gap: 6,
     zIndex: 120,
     boxSizing: "border-box",
+    overflowY: "auto",
   },
   optionsItem: {
     display: "grid",

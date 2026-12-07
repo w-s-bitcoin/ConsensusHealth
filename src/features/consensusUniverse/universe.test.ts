@@ -16,9 +16,12 @@ test("consensus universe chrome module exists as a separate lazy chunk entry", (
   assert.equal(fs.existsSync(chromePath), true);
   const src = fs.readFileSync(chromePath, "utf8");
   assert.match(src, /GalaxyHeaderNav/);
-  assert.match(src, /DistantGalaxies/);
   assert.match(src, /GalaxyTravelOverlay/);
   assert.doesNotMatch(src, /EdgeGalaxyNav/);
-  assert.match(src, /showDistantGalaxies/);
+  // Background galaxy shortcuts were removed (owner, 2026-12-07).
+  assert.doesNotMatch(src, /DistantGalaxies/);
+  assert.doesNotMatch(src, /showDistantGalaxies/);
   assert.doesNotMatch(src, /showNavigation/);
+  const indexSrc = fs.readFileSync(path.join(here, "index.js"), "utf8");
+  assert.doesNotMatch(indexSrc, /DistantGalaxies/);
 });
