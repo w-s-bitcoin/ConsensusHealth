@@ -44,6 +44,7 @@ export function GalaxyHeaderNav({
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const listRef = useRef(null);
+  const infoRef = useRef(null);
   const restoreFocusAfterTravelRef = useRef(false);
   const listboxId = useId();
 
@@ -64,26 +65,36 @@ export function GalaxyHeaderNav({
 
   function openMenu() {
     if (disabled) return;
+    if (infoRef.current) infoRef.current.open = false;
     const idx = Math.max(0, list.findIndex((p) => p.id === current?.id));
     setActiveIndex(idx + 1);
     setOpen(true);
   }
 
   useEffect(() => {
-    if (!open) return undefined;
     const onDoc = (e) => {
       if (!rootRef.current?.contains(e.target)) setOpen(false);
+      if (infoRef.current?.open && !infoRef.current.contains(e.target)) {
+        infoRef.current.open = false;
+      }
     };
     const onKey = (e) => {
       if (e.key === "Escape") {
-        e.preventDefault();
-        closeMenuRef.current({ restoreFocus: true });
+        if (infoRef.current?.open) {
+          e.preventDefault();
+          infoRef.current.open = false;
+          infoRef.current.querySelector("summary")?.focus();
+        } else if (open) {
+          e.preventDefault();
+          closeMenuRef.current({ restoreFocus: true });
+        }
       }
     };
-    document.addEventListener("mousedown", onDoc);
+    // Capture includes touch/pen and canvas handlers that stop propagation.
+    document.addEventListener("pointerdown", onDoc, true);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("pointerdown", onDoc, true);
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
@@ -211,7 +222,7 @@ export function GalaxyHeaderNav({
           <div className="galaxyHeaderNav__descRow">
             <span className="galaxyHeaderNav__description">{current.description}</span>
             {isTopic ? (
-              <details className="galaxyHeaderNav__topicInfo">
+              <details ref={infoRef} className="galaxyHeaderNav__topicInfo">
                 <summary
                   className="galaxyHeaderNav__github galaxyHeaderNav__topicInfoToggle"
                   aria-label={`About this question: ${current.title}`}
